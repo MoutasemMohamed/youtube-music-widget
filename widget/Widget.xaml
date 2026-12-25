@@ -1,0 +1,216 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="YouTube Music Widget" Width="378" Height="334" WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True" Background="Transparent" FontFamily="Segoe UI" Foreground="#FFF8FC" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+<Window.Resources>
+ <Style TargetType="Button">
+  <Setter Property="Foreground" Value="#EEE9F1"/><Setter Property="Width" Value="31"/><Setter Property="Height" Value="31"/><Setter Property="Background" Value="Transparent"/><Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+   <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="30"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+   <ControlTemplate.Triggers>
+    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#614357"/></Trigger>
+    <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Opacity" Value=".62"/></Trigger>
+    <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value=".36"/></Trigger>
+   </ControlTemplate.Triggers>
+  </ControlTemplate></Setter.Value></Setter>
+ </Style>
+ <Style x:Key="DrawerTab" TargetType="Button">
+  <Setter Property="Foreground" Value="#DFD5E1"/><Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="FontSize" Value="12.5"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+   <Border x:Name="face" CornerRadius="7" Background="Transparent" BorderThickness="1" BorderBrush="Transparent">
+    <Grid Margin="13,0">
+     <ContentPresenter VerticalAlignment="Center"/>
+     <Path x:Name="arrow" HorizontalAlignment="Right" VerticalAlignment="Center" Data="M0,0 L4,4 8,0"
+       Stroke="{TemplateBinding Foreground}" StrokeThickness="1.5" StrokeLineJoin="Round" Opacity=".75"/>
+    </Grid>
+   </Border>
+   <ControlTemplate.Triggers>
+    <Trigger Property="Tag" Value="active">
+     <Setter TargetName="face" Property="Background" Value="#4B293B"/>
+     <Setter TargetName="face" Property="BorderBrush" Value="#955169"/>
+     <Setter Property="Foreground" Value="#FFA0B5"/>
+     <Setter TargetName="arrow" Property="Data" Value="M0,4 L4,0 8,4"/>
+    </Trigger>
+    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="face" Property="Background" Value="#533044"/></Trigger>
+    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="face" Property="BorderBrush" Value="#FF98B0"/></Trigger>
+    <Trigger Property="IsPressed" Value="True"><Setter TargetName="face" Property="Opacity" Value=".65"/></Trigger>
+   </ControlTemplate.Triggers>
+  </ControlTemplate></Setter.Value></Setter>
+ </Style>
+ <Style x:Key="Action" TargetType="Button">
+  <Setter Property="Height" Value="33"/><Setter Property="Margin" Value="3,0"/>
+  <Setter Property="Cursor" Value="Hand"/><Setter Property="FontWeight" Value="SemiBold"/>
+  <Setter Property="Background" Value="#302936"/><Setter Property="Foreground" Value="#F6EEF8"/>
+  <Setter Property="BorderBrush" Value="#554958"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+   <Border x:Name="face" CornerRadius="8" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+    <Grid>
+     <Border x:Name="highlight" CornerRadius="7" Background="Transparent"/>
+     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+      <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="12" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" VerticalAlignment="Center" Margin="0,1,6,0"/>
+      <ContentPresenter VerticalAlignment="Center"/>
+     </StackPanel>
+    </Grid>
+   </Border>
+   <ControlTemplate.Triggers>
+    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="highlight" Property="Background" Value="#18FFFFFF"/></Trigger>
+    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="face" Property="BorderBrush" Value="#FFF0F5"/></Trigger>
+    <Trigger Property="IsPressed" Value="True"><Setter TargetName="highlight" Property="Background" Value="#38000000"/></Trigger>
+    <Trigger Property="IsEnabled" Value="False"><Setter TargetName="face" Property="Opacity" Value=".5"/></Trigger>
+   </ControlTemplate.Triggers>
+  </ControlTemplate></Setter.Value></Setter>
+ </Style>
+ <Style x:Key="PrimaryAction" TargetType="Button" BasedOn="{StaticResource Action}">
+  <Setter Property="Background" Value="#FF829F"/><Setter Property="Foreground" Value="#2B1020"/><Setter Property="BorderBrush" Value="#FFA1B5"/>
+ </Style>
+ <Style TargetType="Slider">
+  <Setter Property="IsMoveToPointEnabled" Value="True"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Height" Value="20"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Slider">
+   <Grid Background="Transparent">
+    <Border Height="4" Background="#504852" CornerRadius="2"/>
+    <Track x:Name="PART_Track" Height="14">
+     <Track.DecreaseRepeatButton><RepeatButton Command="Slider.DecreaseLarge"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Height="4" Background="#FF6786" CornerRadius="2"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton>
+     <Track.Thumb><Thumb Width="10"><Thumb.Template><ControlTemplate TargetType="Thumb"><Ellipse Fill="#FFF8FC" Width="10" Height="10"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+     <Track.IncreaseRepeatButton><RepeatButton Command="Slider.IncreaseLarge" Opacity="0"/></Track.IncreaseRepeatButton>
+    </Track>
+   </Grid>
+  </ControlTemplate></Setter.Value></Setter>
+ </Style>
+</Window.Resources>
+<Border x:Name="Frame" Margin="4" BorderBrush="#65505E" BorderThickness="1" CornerRadius="21">
+ <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint=".68,1"><GradientStop Color="#422534"/><GradientStop Color="#221D28" Offset=".53"/><GradientStop Color="#17161D" Offset="1"/></LinearGradientBrush></Border.Background>
+ <Grid>
+ <Grid x:Name="FullPlayer" Margin="18,8,18,14">
+ <Grid.RowDefinitions><RowDefinition Height="35"/><RowDefinition Height="91"/><RowDefinition Height="25"/><RowDefinition Height="59"/><RowDefinition Height="52"/><RowDefinition Height="35"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+ <Grid x:Name="Header" Background="Transparent">
+  <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+   <Grid Width="19" Height="19"><Ellipse Fill="#FF4368"/><Ellipse Margin="3" Stroke="White"/><Path Fill="White" Data="M8,6 L8,13 13,9.5Z"/></Grid>
+   <TextBlock Text="YouTube Music" FontSize="13" FontWeight="SemiBold" Margin="7,0,0,1"/>
+  </StackPanel>
+  <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Margin="0,0,-7,0">
+   <Button x:Name="Pin" ToolTip="Keep on top" FontFamily="Segoe MDL2 Assets" Content="&#xE718;"/>
+   <Button x:Name="More" ToolTip="Options" FontFamily="Segoe MDL2 Assets" Content="&#xE712;"/>
+   <Button x:Name="Fold" ToolTip="Minimize to song strip" AutomationProperties.Name="Minimize to song strip">
+    <Path Stroke="#EEE9F1" StrokeThickness="1.5" Data="M0,1 H12"/>
+   </Button>
+   <Button x:Name="Close" ToolTip="Close widget · keep music playing" FontFamily="Segoe MDL2 Assets" FontSize="11" Content="&#xE8BB;"/>
+  </StackPanel>
+ </Grid>
+ <Grid Grid.Row="1" Margin="0,6">
+  <Grid.ColumnDefinitions><ColumnDefinition Width="80"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+  <Border CornerRadius="12" ClipToBounds="True">
+   <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#FFAB78"/><GradientStop Offset=".46" Color="#F4446C"/><GradientStop Offset="1" Color="#712684"/></LinearGradientBrush></Border.Background>
+   <Grid><Ellipse Margin="8" Fill="#221622"/><Ellipse Margin="14" Stroke="#523147"/><Ellipse Margin="19" Stroke="#72334B"/><Ellipse Margin="23" Stroke="#523147"/><Ellipse Margin="29" Fill="#FF6379"/><Ellipse Margin="37" Fill="#341623"/>
+    <Border x:Name="Cover" CornerRadius="12"/>
+   </Grid>
+  </Border>
+  <StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center">
+   <TextBlock x:Name="Status" Text="READY" Foreground="#FF93A9" FontWeight="SemiBold" FontSize="10.5" TextTrimming="CharacterEllipsis"/>
+   <TextBlock x:Name="Song" Text="Pick a song" FontWeight="SemiBold" FontSize="20" Margin="0,3,0,2" TextTrimming="CharacterEllipsis"/>
+   <TextBlock x:Name="Artist" Foreground="#C9C0CB" FontSize="13" Text="Enter a title or artist below" TextTrimming="CharacterEllipsis"/>
+  </StackPanel>
+ </Grid>
+ <DockPanel Grid.Row="2">
+  <TextBlock x:Name="Elapsed" Text="0:00" DockPanel.Dock="Left" VerticalAlignment="Center" Foreground="#CCC1CD" FontSize="11" Margin="0,0,9,0"/>
+  <TextBlock x:Name="Duration" Text="0:00" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#CCC1CD" FontSize="11" Margin="9,0,0,0"/>
+  <Slider x:Name="Seek" ToolTip="Seek" VerticalAlignment="Center" Maximum="1"/>
+ </DockPanel>
+ <Grid Grid.Row="3" Margin="0,0,0,5">
+  <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+   <Button x:Name="Sound" ToolTip="Mute music" FontFamily="Segoe MDL2 Assets" FontSize="15" Content="&#xE767;" Width="26"/>
+   <Slider x:Name="Volume" ToolTip="Music volume" Width="54" Maximum="100" Value="70" VerticalAlignment="Center"/>
+  </StackPanel>
+  <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+   <Button x:Name="Prev" ToolTip="Previous" FontFamily="Segoe MDL2 Assets" FontSize="16" Content="&#xE892;"/>
+   <Button x:Name="Play" ToolTip="Play or pause" Width="44" Height="44" Margin="8,0" Background="#FF5278"><Path x:Name="PlayIcon" Data="M0,0 L0,17 14,8.5Z" Fill="White" Margin="3,0,0,0"/></Button>
+   <Button x:Name="Next" ToolTip="Next" FontFamily="Segoe MDL2 Assets" FontSize="16" Content="&#xE893;"/>
+  </StackPanel>
+  <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+   <Button x:Name="Shuffle" ToolTip="Shuffle" FontFamily="Segoe MDL2 Assets" FontSize="15" Content="&#xE8B1;"/>
+   <Button x:Name="Timer" ToolTip="Sleep timer" FontFamily="Segoe MDL2 Assets" FontSize="15" Content="&#xE916;"/>
+  </StackPanel>
+ </Grid>
+ <Border Grid.Row="4" Height="39" CornerRadius="12" BorderBrush="#48404F" BorderThickness="1" Background="#27232E">
+  <DockPanel Margin="12,0,4,0">
+   <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE721;" DockPanel.Dock="Left" VerticalAlignment="Center" Foreground="#BDB1C2" Margin="0,0,9,0"/>
+   <Button x:Name="Go" DockPanel.Dock="Right" ToolTip="Play the best match" FontFamily="Segoe MDL2 Assets" Foreground="#FF8DA6" FontSize="14" Content="&#xE72A;"/>
+   <Grid><TextBlock x:Name="Hint" Text="Play a song or artist" VerticalAlignment="Center" Foreground="#B8ACBE" IsHitTestVisible="False"/>
+    <TextBox x:Name="Query" MaxLength="180" VerticalContentAlignment="Center" FontSize="13" Background="Transparent" CaretBrush="White" BorderThickness="0" Foreground="White"/>
+   </Grid>
+  </DockPanel>
+ </Border>
+ <Border Grid.Row="5" Background="#201B25" BorderBrush="#463B49" BorderThickness="1" CornerRadius="10" Padding="2">
+  <Grid>
+   <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="5"/><ColumnDefinition/></Grid.ColumnDefinitions>
+   <Button x:Name="QueueTab" Style="{StaticResource DrawerTab}" AutomationProperties.Name="Up next" ToolTip="Show or hide the queue">
+    <StackPanel Orientation="Horizontal">
+     <Path Data="M1,2 H15 M1,7 H9 M1,12 H7 M11,6 L16,9.5 11,13Z" Stroke="{Binding Foreground,RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center"/>
+     <TextBlock Text="Up next" Margin="9,0,0,0"/>
+    </StackPanel>
+   </Button>
+   <Border Grid.Column="1" Width="1" Height="15" Background="#534554"/>
+   <Button x:Name="PlaylistsTab" Grid.Column="2" Style="{StaticResource DrawerTab}" AutomationProperties.Name="Playlists" ToolTip="Show or hide playlist actions">
+    <StackPanel Orientation="Horizontal">
+     <Path Data="M1,2 H9 M1,7 H7 M1,12 H5 M13,11 V1 L17,2.5 M13,11 A2.5,2.5 0 1 0 8,11 A2.5,2.5 0 1 0 13,11" Stroke="{Binding Foreground,RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center"/>
+     <TextBlock Text="Playlists" Margin="9,0,0,0"/>
+    </StackPanel>
+   </Button>
+  </Grid>
+ </Border>
+ <ScrollViewer x:Name="Drawer" Grid.Row="6" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+  <StackPanel Margin="2,7,2,0">
+   <StackPanel x:Name="QueuePanel" Visibility="Collapsed">
+    <TextBlock Text="Type a song above to queue the best match" Foreground="#C9C0CB" Margin="2,0,0,6"/>
+    <Grid Margin="-3,0">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="1.22*"/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+     <Button x:Name="AddQueue" Tag="&#xE710;" Content="Add to queue" Style="{StaticResource PrimaryAction}"/>
+     <Button x:Name="PlayNext" Grid.Column="1" Tag="&#xE893;" Content="Play next" Style="{StaticResource Action}"/>
+     <Button x:Name="RefreshQueue" Grid.Column="2" Tag="&#xE72C;" Content="Refresh" Style="{StaticResource Action}"/>
+    </Grid>
+    <Border Background="#231F29" CornerRadius="9" Margin="0,8" Padding="4">
+     <ListBox x:Name="QueueList" Background="Transparent" BorderThickness="0" Height="105" ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
+      <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem">
+       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+        <Border x:Name="line" CornerRadius="5" Padding="7,5" Background="Transparent"><ContentPresenter/></Border>
+        <ControlTemplate.Triggers>
+         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="line" Property="Background" Value="#483445"/></Trigger>
+         <Trigger Property="IsSelected" Value="True"><Setter TargetName="line" Property="Background" Value="#70364E"/></Trigger>
+        </ControlTemplate.Triggers>
+       </ControlTemplate></Setter.Value></Setter>
+      </Style></ListBox.ItemContainerStyle>
+     </ListBox>
+    </Border>
+    <UniformGrid Columns="2" Margin="-3,0">
+     <Button x:Name="PlaySelected" Tag="&#xE768;" Content="Play selected" Style="{StaticResource Action}"/>
+     <Button x:Name="RemoveSelected" Tag="&#xE74D;" Content="Remove" Foreground="#FFACBD" Style="{StaticResource Action}"/>
+    </UniformGrid>
+   </StackPanel>
+   <StackPanel x:Name="PlaylistsPanel" Visibility="Collapsed">
+    <TextBlock Text="Playlist name" FontWeight="SemiBold" Margin="2,4,0,6"/>
+    <Border CornerRadius="10" Background="#27232E" BorderBrush="#554555" BorderThickness="1" Padding="10,7">
+     <TextBox x:Name="PlaylistName" MaxLength="180" Background="Transparent" BorderThickness="0" Foreground="White" CaretBrush="White" FontSize="13" ToolTip="Name of a new or existing playlist"/>
+    </Border>
+    <TextBlock Text="Type a song above. Both actions save the best match to your signed-in account." TextWrapping="Wrap" Foreground="#C9C0CB" Margin="2,10"/>
+    <Grid>
+     <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+     <Button x:Name="CreatePlaylist" Tag="&#xE72E;" Content="Create private playlist" Style="{StaticResource PrimaryAction}"/>
+     <Button x:Name="AddSong" Grid.Column="1" Tag="&#xE710;" Content="Add song" Style="{StaticResource Action}" ToolTip="Add to an existing playlist"/>
+    </Grid>
+    <Button x:Name="BrowsePlaylists" Tag="&#xE8A7;" Content="View playlists in browser" Background="Transparent" Style="{StaticResource Action}" Margin="3,7,3,0" ToolTip="Open your YouTube Music library in the default browser"/>
+   </StackPanel>
+   <TextBlock x:Name="PanelNote" TextWrapping="Wrap" Foreground="#FFB5C4" Margin="2,6,2,0" FontSize="11.5"/>
+  </StackPanel>
+ </ScrollViewer>
+ </Grid>
+ <Grid x:Name="MiniStrip" Visibility="Collapsed" Background="Transparent" Margin="9,0,7,0">
+  <Grid.ColumnDefinitions><ColumnDefinition Width="36"/><ColumnDefinition/><ColumnDefinition Width="32"/></Grid.ColumnDefinitions>
+  <Button x:Name="MiniPlay" Width="34" Height="34" Background="#FF5278" FontFamily="Segoe MDL2 Assets" Foreground="White" FontSize="14" AutomationProperties.Name="Play or pause"/>
+  <StackPanel Grid.Column="1" Margin="10,0,6,0" VerticalAlignment="Center">
+   <TextBlock x:Name="MiniTitle" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+   <TextBlock x:Name="MiniArtist" FontSize="11" Foreground="#E3BDCD" TextTrimming="CharacterEllipsis"/>
+  </StackPanel>
+  <Button x:Name="Restore" Grid.Column="2" ToolTip="Restore widget" AutomationProperties.Name="Restore widget">
+   <Path Stroke="#EEE9F1" StrokeLineJoin="Round" StrokeThickness="1.5" Data="M1,6 V1 H6 M9,1 H14 V6 M14,9 V14 H9 M6,14 H1 V9"/>
+  </Button>
+ </Grid>
+ </Grid>
+</Border>
+</Window>

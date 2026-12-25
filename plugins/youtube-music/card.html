@@ -1,0 +1,74 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>YouTube Music • Now playing</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#100e15;color:#fff;font:15px/1.4 "Segoe UI",sans-serif;color-scheme:dark}main{max-width:640px;margin:auto;padding:clamp(16px,4vw,30px);background:radial-gradient(ellipse at 5% 0,#512134,transparent 68%),#17141d;border-radius:22px}header,section,nav,.line,button.track{display:flex;align-items:center;gap:14px}header{justify-content:space-between;font-size:11px;letter-spacing:2px;font-weight:700;text-transform:uppercase;padding-bottom:23px}header i{color:#ff6583;font-style:normal}#badge{color:#ffb3c4;letter-spacing:1px}section>div,.track span{min-width:0;flex:1}img{width:clamp(78px,22vw,138px);aspect-ratio:1;object-fit:cover;background:linear-gradient(135deg,#ff6b88,#673955);border-radius:12px;display:block}h1{font-size:clamp(21px,5vw,30px);letter-spacing:-.6px;line-height:1.14;margin:0 0 7px;overflow-wrap:anywhere}p{margin:0;color:#cbbfcb}button{cursor:pointer;color:inherit;background:#ffffff0d;border:0;border-radius:24px;font:inherit;padding:9px 14px}button:hover{background:#ffffff20}button:focus-visible{outline:2px solid #ff90aa}nav{justify-content:center;gap:10px;margin:12px 0}nav button{background:none;font-size:20px;min-width:38px;padding:8px}#toggle{background:#fff;color:#17141d;font-size:22px;width:56px;height:56px;font-weight:bold}.line{font-size:12px;font-variant-numeric:tabular-nums;color:#c4bac8;gap:8px;margin-top:14px}input{accent-color:#ff557e;min-width:0;flex:1}.track{width:100%;text-align:left;border-radius:10px;padding:8px;margin-top:5px}.track img{width:48px}.track b,.track small{display:block;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}.track small{color:#cdc3d1}#note{font-size:13px;color:#ffb3c4;margin-top:10px}#note:empty,#songs:empty,[hidden]{display:none}#songs{margin-top:16px}body.full{min-height:100vh;display:grid;align-items:center;padding:16px}body.full main{width:100%;box-shadow:0 30px 100px #0006}
+</style>
+<main><header><span><i>◉</i> YouTube Music</span><span id="badge">Player</span></header>
+<div id="panel"><section><img alt="" id="cover"><div><h1 id="title" dir="auto">Ready to listen</h1><p id="artist" dir="auto"></p></div></section>
+<div class="line"><span id="elapsed">0:00</span><input type="range" aria-label="Seek" id="seek" value="0"><span id="duration">0:00</span></div>
+<nav><button id="shuffle" aria-label="Shuffle" title="Shuffle">⤨</button><button id="prev" aria-label="Previous">⏮</button><button id="toggle" aria-label="Play or pause">▶</button><button id="next" aria-label="Next">⏭</button><button id="repeat" aria-label="Cycle repeat" title="Repeat">↻</button></nav>
+<div class="line">Volume<input id="volume" type="range" aria-label="Volume" value="70"><button id="sleep">Sleep 30 min</button><button id="queue">Up next</button></div></div>
+<p id="note" role="status"></p><div id="songs"></div></main>
+<script>
+const $=id=>document.getElementById(id),local=location.hostname==='music-card.invalid',pending=new Map()
+let seq=0,state={},busy=false
+const rpc=(method,params)=>new Promise((ok,no)=>{let id=++seq;pending.set(id,{ok,no});parent.postMessage({jsonrpc:'2.0',id,method,params},'*')})
+const clock=s=>Math.floor(s/60)+':'+String(s%60).padStart(2,'0')
+function art(el,src){
+ if(/^https:\/\/(i\.ytimg\.com|lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|yt3\.ggpht\.com)\//.test(src||''))el.src=src
+ else el.removeAttribute('src')
+}
+function render(x){
+ const songs=x.results||x.tracks||x.queue
+ if(songs){
+  $('songs').replaceChildren();if(!x.queue){$('panel').hidden=true;$('badge').textContent='Selections'}
+  songs.forEach(t=>{
+   const b=document.createElement('button');b.className='track'
+   const img=new Image();art(img,t.art);img.alt=''
+   const span=document.createElement('span'),title=document.createElement('b'),a=document.createElement('small')
+   title.dir=a.dir='auto';title.textContent=t.title;a.textContent=t.artist
+   span.append(title,a);b.append(img,span,'▶')
+   b.onclick=()=>x.queue?call('play_queue_item',{index:t.index,title:t.title}):call('start_playback',{id:t.id})
+   $('songs').append(b)
+  })
+  return
+ }
+ if(!('playing' in x))return
+ state=x;$('panel').hidden=false;$('title').textContent=x.title||'Ready to listen';$('artist').textContent=x.artist||''
+ $('badge').textContent=x.stalled?'Stalled':x.buffering?'Buffering':x.ad?'Ad':x.playing?'Now playing':'Paused';art($('cover'),x.art)
+ $('elapsed').textContent=clock(x.seconds);$('duration').textContent=clock(x.duration)
+ if(document.activeElement!==$('seek')){$('seek').max=Math.max(0,x.duration-1);$('seek').value=x.seconds}
+ if(document.activeElement!==$('volume'))$('volume').value=x.volume
+ $('toggle').textContent=x.playing?'Ⅱ':'▶';$('sleep').textContent=x.sleepUntil?'Cancel timer':'Sleep 30 min'
+ $('repeat').title=x.repeat||'Repeat';$('repeat').style.color=/off/i.test(x.repeat)?'white':'#ff6888'
+}
+async function call(name,args={}){
+ if(busy)return;busy=true
+ try{
+  let r=local?await window.music(name,args):await rpc('tools/call',{name,arguments:args})
+  if(r.isError)throw Error(r.content[0].text)
+  if(name!=='get_playback_state')$('note').textContent=''
+  if(name.includes('timer'))state.sleepUntil=r.structuredContent?.sleepUntil||r.sleepUntil
+  $('sleep').textContent=state.sleepUntil?'Cancel timer':'Sleep 30 min'
+  render(r.structuredContent||r)
+ }catch(e){$('note').textContent=e.message}finally{busy=false}
+}
+$('toggle').onclick=()=>call(state.playing?'pause_playback':'resume_playback')
+$('prev').onclick=()=>call('skip_to_previous');$('next').onclick=()=>call('skip_to_next')
+$('seek').onchange=e=>{call('seek_to_position',{seconds:+e.target.value});e.target.blur()}
+$('volume').onchange=e=>{call('set_volume',{percent:+e.target.value});e.target.blur()}
+$('sleep').onclick=()=>state.sleepUntil?call('clear_sleep_timer'):call('set_sleep_timer',{minutes:30})
+$('shuffle').onclick=()=>call('toggle_shuffle')
+$('repeat').onclick=()=>call('set_repeat',{mode:/off/i.test(state.repeat)?'all':/one/i.test(state.repeat)?'off':'one'})
+$('queue').onclick=()=>$('songs').childElementCount?$('songs').replaceChildren():call('get_queue')
+if(local){document.body.className='full';call('get_playback_state');setInterval(()=>{if(!document.hidden)call('get_playback_state')},1800)}
+else{
+ window.addEventListener('message',e=>{
+  if(e.source!==parent||e.data?.jsonrpc!=='2.0')return
+  let m=e.data,p=pending.get(m.id)
+  if(p){pending.delete(m.id);m.error?p.no(Error(m.error.message)):p.ok(m.result)}
+  if(m.method==='ui/notifications/tool-result'&&m.params.structuredContent)render(m.params.structuredContent)
+ })
+ rpc('ui/initialize',{appInfo:{name:'YouTube Music',version:'2.0.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(()=>parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized',params:{}},'*'))
+}
+</script></html>
+

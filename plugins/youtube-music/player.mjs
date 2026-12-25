@@ -1,0 +1,356 @@
+import {execFile} from 'node:child_process'
+import {promisify} from 'node:util'
+import {fileURLToPath} from 'node:url'
+import {validate} from './tools.mjs'
+import {attachDiagnostics} from './diagnostics.mjs'
+import {origin,launch,search,tracks,delay,normalize,rank,clean} from './catalog.mjs'
+import {join} from 'node:path'
+import {readFileSync,writeFileSync,renameSync} from 'node:fs'
+const watch=id=>origin+'/watch?v='+id
+async function bounded(promise,ms,message){
+ let alarm
+ try{return await Promise.race([promise,new Promise((_,reject)=>{alarm=setTimeout(()=>reject(Error(message)),ms)})])}
+ finally{clearTimeout(alarm)}
+}
+const wait=async(fn,ms=5000)=>{
+ const end=Date.now()+ms
+ do{const result=await fn().catch(()=>null);if(result)return result;await delay(220)}while(Date.now()<end)
+ return null
+}
+export class Player{
+ constructor(dir,test=false){
+  this.dir=dir;this.test=test;this.file=join(dir,'mixes.json');this.mixes={}
+  try{this.mixes=JSON.parse(readFileSync(this.file,'utf8'))}catch(e){if(e.code!=='ENOENT')throw e}
+  this.pending=Promise.resolve();this.timer=null;this.until=null
+ }
+ run(name,a={}){
+  if(name==='connection_status')return this.act(name,a)
+  if(name==='get_playback_state'||name==='now_playing'){
+   if(!this.ctx||!this.page||this.page.isClosed())return Promise.resolve({open:false})
+   return this.state()
+  }
+  const p=this.pending.then(()=>this.act(name,a))
+  this.pending=p.catch(()=>{})
+  return p
+ }
+ async windowMode(mode){
+  const helper=fileURLToPath(new URL('./MusicWindow.exe',import.meta.url))
+  const {stdout}=await promisify(execFile)(helper,[String(this.playerPid),mode],{windowsHide:true,timeout:4500})
+  this.visible=Number(stdout.trim())>0
+  return this.visible
+ }
+ async open(visible=false){
+  if(this.ctx&&this.page&&!this.page.isClosed()){
+   if(this.catalog.isClosed())this.catalog=await this.ctx.newPage()
+   return
+  }
+  if(this.ctx){const old=this.ctx;this.ctx=null;await old.close()}
+  const ctx=await launch(join(this.dir,'Brave'),this.test,visible)
+  try{
+   const session=await ctx.browser().newBrowserCDPSession()
+   const {processInfo}=await session.send('SystemInfo.getProcessInfo')
+   await session.detach()
+   this.playerPid=processInfo.find(p=>p.type==='browser').id
+   await this.windowMode(visible?'show':'hide')
+  }catch(e){await ctx.close();throw Error('Unable to set the music window mode: '+e.message)}
+  this.ctx=ctx;this.catalog=ctx.pages().find(t=>t.url()==='about:blank')||await ctx.newPage()
+  this.page=await ctx.newPage();this.page.on('close',()=>{if(this.ctx===ctx){this.ctx=null;this.cancelTimer();ctx.close().catch(()=>{})}})
+  attachDiagnostics(this.page,this.dir)
+  ctx.on('close',()=>{if(this.ctx===ctx){this.ctx=null;this.cancelTimer()}})
+  if(!visible)await this.windowMode('hide')
+  await this.page.goto(origin,{waitUntil:'domcontentloaded',timeout:30000})
+ }
+ cancelTimer(){clearTimeout(this.timer);this.timer=null;this.until=null}
+ async state(){
+  const s=await bounded(this.page.evaluate(()=>{
+   if(location.origin!=='https://music.youtube.com')return {status:'Outside player. Finish sign-in in Brave.'}
+   const bar=document.querySelector('ytmusic-player-bar,ytmusic-miniplayer'),v=document.querySelector('video')
+   const el=q=>bar?.querySelector(q)
+   const meta=navigator.mediaSession?.metadata;const text=q=>el(q)?.textContent.trim()||''
+   const ad=!!document.querySelector('.ad-showing,.ad-interrupting')||bar?.innerText.includes('Sponsored')
+   const repeat=el('[title^="Repeat"],[aria-label^="Repeat"]')
+   const shuffle=el('[title*="Shuffle"],[title*="shuffle"],[aria-label*="Shuffle"]')
+   // An unloaded or changed navigation bar gives no account information.
+   // Neither the avatar nor the sign-in prompt establishes membership level.
+   const nav=document.querySelector('ytmusic-nav-bar')
+   const visible=selector=>Array.from(nav?.querySelectorAll(selector)??[]).some(node=>
+    node.getClientRects().length>0&&getComputedStyle(node).visibility==='visible')
+   const avatar=visible('#avatar-btn,yt-img-shadow#avatar,ytmusic-settings-button-renderer #avatar,ytmusic-settings-button-renderer .avatar')
+   const prompt=visible('a[href*="accounts.google.com/ServiceLogin"],a[href*="/signin"],a[href*="/login"]')
+   let bufferEnd=null
+   if(v)for(let i=0;i<v.buffered.length;i++){
+    if(v.buffered.start(i)<=v.currentTime&&v.currentTime<=v.buffered.end(i)){
+     bufferEnd=Math.round(v.buffered.end(i)*100)/100
+     break
+    }
+   }
+   return {title:text('.title')||meta?.title||'',artist:text('.byline a')||text('.byline')||meta?.artist||'',art:meta?.artwork?.at(-1)?.src||el('img')?.src||'',
+    id:new URL(location.href).searchParams.get('v'),ad:!!ad,
+    playing:!!v&&!v.paused&&!v.ended,seconds:Math.floor(v?.currentTime||0),
+    paused:v?.paused??null,seeking:v?.seeking??null,bufferEnd,
+    buffering:!!v&&!v.paused&&!v.ended&&!v.seeking&&v.readyState<3,
+    ended:!!v?.ended,mediaError:v?.error?.code||null,
+    duration:Math.floor(v?.duration||0),volume:Math.round((v?.volume??1)*100),muted:!!v?.muted,
+    repeat:repeat?.title||repeat?.getAttribute('aria-label'),shuffle:shuffle?.getAttribute('aria-pressed')??shuffle?.querySelector('[aria-pressed]')?.getAttribute('aria-pressed')??shuffle?.title,
+    signedIn:avatar===prompt?null:avatar}
+  }),3500,'Waiting for the music tab. Search is still available.')
+  const key=JSON.stringify([s.id,s.title,s.seconds,s.ad])
+  const pending=s.buffering||(!s.playing&&s.title&&!s.duration&&!s.ended)
+  if(!pending)this.stuck=null
+  else if(this.stuck?.key!==key)this.stuck={key,since:Date.now()}
+  s.stalled=!!s.mediaError||!!(this.stuck&&Date.now()-this.stuck.since>6500)
+  if(s.stalled)s.buffering=true
+  if(s.id)s.url=watch(s.id)
+  return {...s,background:!this.visible,sleepUntil:this.until}
+ }
+ async bar(action){
+  const p=this.page
+    let opened=false
+  if(['Shuffle','Repeat'].includes(action)&&!await p.locator('ytmusic-player-bar [title^="'+action+'"]:visible').count()){
+    const more=p.locator('ytmusic-player-bar [title="More player controls"]:visible,ytmusic-player-bar [aria-label="More player controls"]:visible').first()
+    if(await more.isVisible()){await more.click();opened=true;await delay(300)}
+  }
+  const clicked=await p.evaluate(action=>{
+   if(location.origin!=='https://music.youtube.com')return false
+   const bar=document.querySelector('ytmusic-player-bar,ytmusic-miniplayer')
+   const button=[...bar.querySelectorAll('[aria-label],[title]')].find(el=>{
+    const label=el.getAttribute('aria-label')||el.title||''
+    return (label===action||(['Repeat','Shuffle'].includes(action)&&label.toLowerCase().includes(action.toLowerCase())))&&el.getClientRects().length
+   })
+   if(!button){
+     const compact=bar?.querySelector(action==='Repeat'?'#expand-repeat':action==='Shuffle'?'#expand-shuffle':'[data-unavailable]')
+     if(!compact)return false
+     compact.click();return true
+   }
+   button.click();return true
+  },action)
+  if(!clicked)throw Error('Control unavailable: '+action+'. Expand the player or use its visible controls.')
+  await delay(420);if(opened)await p.keyboard.press('Escape')
+ }
+ async play(id){
+  if(!/^[\w-]{11}$/.test(id))throw Error('Invalid track ID')
+  this.stuck=null
+  await this.page.goto(watch(id),{waitUntil:'domcontentloaded',timeout:30000})
+  let s=await wait(async()=>{const s=await this.state();return s.title&&s.playing&&s},6500)
+  if(!s){await this.bar('Play').catch(()=>{});s=await wait(async()=>{const s=await this.state();return s.title&&s.playing&&s},4500)}
+  if(!s)throw Error('Playback was not confirmed. Check the dedicated Brave player for a prompt.')
+  return {...s,requestedId:id}
+ }
+ async library(n,history=false){
+  const p=this.catalog
+  await p.goto(origin+(history?'/history':'/library/songs'),{waitUntil:'domcontentloaded',timeout:23000})
+  if(!p.url().startsWith(origin+'/'))throw Error('Sign in using the dedicated player first.')
+  const items=await tracks(p,n)
+  if(!items.length)throw Error('No visible songs. Sign in to the dedicated Brave player or add songs to the library.')
+  return items
+ }
+ async queue(){
+  const expand=this.page.locator('ytmusic-player-bar [title="Open player page"]:visible,ytmusic-miniplayer [aria-label="Open player page"]:visible').first()
+  if(await expand.isVisible()){await expand.click();await delay(550)}
+  else if(new URL(this.page.url()).pathname!=='/watch'){
+   const np=this.page.locator('ytmusic-miniplayer [aria-label="Now playing"]:visible').first()
+   if(await np.isVisible()){await np.click();await delay(750)}
+  }
+  return this.page.locator('ytmusic-player-queue-item').evaluateAll(els=>els.filter(e=>e.innerText.trim()&&e.getClientRects().length).slice(0,80).map((e,index)=>{
+   const [title,...details]=e.innerText.split('\n');const duration=details.pop(),artist=details.join('').trim()
+   return {index,title,artist,duration,selected:e.hasAttribute('selected'),art:e.querySelector('img')?.src||''}
+  }))
+ }
+ async item(a,previous,removing){
+  const rows=await this.queue(),r=rows[a.index]
+  if(!r||!previous||r.title!==previous.title||r.artist!==previous.artist||normalize(r.title)!==normalize(a.title))
+   throw Error('Queue changed. Read the queue and check index and title.')
+  if(removing&&(r.selected||previous.selected))throw Error('Cannot remove the current song.')
+  return this.page.locator('ytmusic-player-queue-item:visible').nth(a.index)
+ }
+ async menu(row,re,verify){
+  const p=this.page
+    await row.waitFor({state:'attached',timeout:6500})
+  const menu=row.locator('ytmusic-menu-renderer button,button[aria-label="Action menu"]').first()
+  if(!await menu.count())await row.click({button:'right'})
+  else await menu.evaluate(b=>b.click())
+  const choice=p.getByText(re).filter({visible:true}).first()
+  try{
+   if(verify){
+    await choice.waitFor({state:'visible'})
+    await verify()
+   }
+   await choice.click()
+  }catch(e){
+   await p.keyboard.press('Escape')
+   if(e.message==='Queue changed. Refresh Up next.')throw e
+   throw Error('Requested menu option unavailable. Check sign-in and player language.')
+  }
+  await delay(600)
+ }
+ async searchInPlayer(q){
+  const p=this.page
+  const input=p.locator('ytmusic-search-box input').first()
+  if(!await input.isVisible())await p.getByRole('button',{name:'Initiate search'}).first().click()
+  await input.fill(q);await input.press('Enter')
+  await p.waitForURL(u=>u.pathname==='/search'&&u.searchParams.get('q')===q)
+  await delay(750)
+ }
+ async saveOrQueue(name,a){
+  const p=this.page,hit=(await search(this.catalog,a.query,1)).results[0]
+  if(!hit)throw Error('No song found')
+  const before=await this.state()
+  if(name==='add_to_queue'&&!before.title)throw Error('Start a song first.')
+  const count=async()=> (await this.queue()).filter(r=>normalize(r.title)===normalize(hit.title)).length
+  const old=name==='add_to_queue'?await count():0
+  await this.searchInPlayer(clean(a.query))
+  let row=p.locator('ytmusic-search-page ytmusic-card-shelf-renderer,ytmusic-search-page ytmusic-responsive-list-item-renderer').filter({has:p.locator('a[href*="watch?v='+hit.id+'"]')}).first()
+  if(!await row.count()){
+   const candidates=p.locator('ytmusic-search-page ytmusic-card-shelf-renderer,ytmusic-search-page ytmusic-responsive-list-item-renderer').filter({has:p.getByText(hit.title,{exact:true})})
+   const match=hit.artist?candidates.filter({has:p.getByText(hit.artist,{exact:true})}):candidates
+   if(await match.count()===1)row=match
+  }
+  if(name==='add_to_queue'){
+   await this.menu(row,a.next?/^Play next$/i:/^Add to queue$/i)
+   const confirmed=await wait(async()=>await count()>old)
+   if(!confirmed)throw Error('Queue change unconfirmed. Check Up next before retrying.')
+   return {added:hit}
+  }
+  await this.menu(row,/^Save to playlist$/i)
+  const dialog=p.locator('ytmusic-add-to-playlist-renderer:visible,ytmusic-playlist-add-to-option-renderer:visible, [role=dialog]:visible').first()
+  if(name==='create_playlist'){
+   await p.getByText(/^(New playlist|Create new playlist)$/i).filter({visible:true}).first().click()
+   const form=p.locator('ytmusic-playlist-form:visible,[role=dialog]:visible').last()
+   await form.locator('input:visible,textarea:visible').first().fill(a.playlist)
+   if(!await form.getByText(/^Private$/i).first().isVisible())throw Error('Privacy is not confirmed as Private. Finish in Brave.')
+   await form.getByText(/^Create$/).click()
+  }else{
+   const option=dialog.getByText(a.playlist,{exact:true})
+   if(await option.count()!==1)throw Error('No unique playlist match. Choose it in the player.')
+   await option.click()
+  }
+  await delay(700)
+  const notice=await p.locator('ytmusic-notification-action-renderer:visible,ytmusic-toast:visible,tp-yt-paper-toast:visible').first().innerText({timeout:1600}).catch(()=>'')
+  return {track:hit,playlist:a.playlist,notice,confirmation:notice||'Not verified. Check the playlist before retrying.'}
+ }
+ async act(name,a){
+  if(name==='connection_status')return {open:!!this.ctx&&!!this.page&&!this.page.isClosed(),background:!!this.ctx&&!this.visible,sleepUntil:this.until}
+  if(name==='list_mixes')return {mixes:Object.entries(this.mixes).map(([name,v])=>({name,count:v.length}))}
+  if(name==='get_mix'){if(!Object.hasOwn(this.mixes,a.name))throw Error('Unknown mix');return {tracks:this.mixes[a.name]}}
+  if(name==='save_mix'){
+   if(Object.hasOwn(this.mixes,a.name)&&!a.replace)throw Error('Mix exists. Choose a new name or explicitly replace it.')
+   const next={...this.mixes,[a.name]:a.ids.map(id=>({id,url:watch(id)}))}
+   writeFileSync(this.file+'.tmp',JSON.stringify(next));renameSync(this.file+'.tmp',this.file);this.mixes=next
+   return {saved:a.name,count:a.ids.length,location:'local'}
+  }
+  if(name==='clear_sleep_timer'){this.cancelTimer();return {sleepUntil:null}}
+  if(name==='close_player'){this.cancelTimer();const old=this.ctx;this.ctx=null;await this.card?.close().catch(()=>{});await old?.close();return {open:false}}
+  if(!this.ctx&&!['open_player','open_card','search','start_playback','get_library','get_history','recommend','create_playlist','add_playlist_item'].includes(name))throw Error('Player closed. Open it or start playback first.')
+  if(name==='hide_player'){
+   await this.windowMode('hide')
+   return this.state()
+  }
+  await this.open(name==='open_player'||name==='open_card')
+  if(name==='open_player'||name==='open_card')await this.windowMode('show')
+  const p=this.page
+  if(name==='open_card'){
+   if(!this.card||this.card.isClosed()||this.card.url()!=='https://music-card.invalid/'){
+    const card=this.card=await this.ctx.newPage()
+    await card.exposeBinding('music',({frame},cmd,args)=>{
+     if(frame!==card.mainFrame()||frame.url()!=='https://music-card.invalid/'||!['pause_playback','resume_playback','get_playback_state','set_sleep_timer','clear_sleep_timer','skip_to_next','skip_to_previous','toggle_shuffle','get_queue','play_queue_item','set_repeat','set_volume','seek_to_position'].includes(cmd))throw Error('Invalid card command')
+     validate(cmd,args);return this.run(cmd,args)
+    })
+    await card.route('https://music-card.invalid/',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:readFileSync(new URL('./card.html',import.meta.url),'utf8')}))
+    await card.goto('https://music-card.invalid/',{waitUntil:'domcontentloaded'})
+   }
+   await this.card.bringToFront();return this.state()
+  }
+  if(name==='open_player'){await p.bringToFront();return this.state()}
+  if(name==='search')return search(this.catalog,a.query,a.limit)
+  if(name==='get_library'||name==='get_history')return {tracks:await this.library(a.limit||25,name==='get_history')}
+  if(name==='recommend'){
+   const seeds=a.seed?[{title:a.seed,artist:a.seed}]:await this.library(35)
+   const artists=[...new Set(seeds.map(t=>t.artist||t.title))].slice(0,4)
+   const items=new Map()
+   for(const artist of artists){
+    const {results}=await search(this.catalog,artist,10)
+    for(const t of results)if(!seeds.some(x=>x.id===t.id))items.set(t.id,t)
+   }
+   const candidates=[...items.values()].sort((x,y)=>artists.indexOf(x.artist)-artists.indexOf(y.artist))
+   const groups=artists.map(a=>candidates.filter(x=>normalize(x.artist).includes(normalize(a))))
+   const sorted=[];for(let i=0;i<10;i++)for(const g of groups)if(g[i])sorted.push(g[i])
+   return {basedOn:artists,tracks:[...new Set([...sorted,...candidates])].slice(0,a.limit||8)}
+  }
+  if(name==='start_playback'){
+   if(a.id)return this.play(a.id)
+   const hit=(await search(this.catalog,a.query,1)).results[0]
+   if(!hit)throw Error('No match')
+   return {...await this.play(hit.id),match:hit}
+  }
+  if(!p.url().startsWith(origin+'/'))throw Error('Complete sign-in in Brave first.')
+  if(name==='get_playback_state'||name==='now_playing')return this.state()
+  if(name==='set_sleep_timer'){
+   this.cancelTimer();this.until=new Date(Date.now()+a.minutes*60000).toISOString()
+   this.timer=setTimeout(()=>{this.until=null;this.run('pause_playback').catch(()=>{})},a.minutes*60000)
+   return {sleepUntil:this.until}
+  }
+  if(['add_to_queue','create_playlist','add_playlist_item'].includes(name))return this.saveOrQueue(name,a)
+  if(name==='get_queue')return {queue:await this.queue()}
+  if(name==='remove_from_queue'||name==='play_queue_item'){
+   const before=await this.queue(),expected=before[a.index],row=await this.item(a,expected,name==='remove_from_queue')
+   if(normalize((await row.innerText()).split('\n')[0])!==normalize(a.title))throw Error('Queue row changed. Read it again.')
+   if(name==='remove_from_queue'){
+    await this.menu(row,/^Remove from queue$/i,async()=>{
+     const safe=await row.evaluate((el,expected)=>{
+      const [title,...details]=el.innerText.split('\n')
+      details.pop()
+      return !el.hasAttribute('selected')&&title===expected.title&&details.join('').trim()===expected.artist
+     },expected)
+     if(!safe)throw Error('Queue changed. Refresh Up next.')
+    })
+    const queue=await this.queue()
+    if(!queue.length&&before.length>1||queue.filter(r=>normalize(r.title)===normalize(a.title)).length>=before.filter(r=>normalize(r.title)===normalize(a.title)).length)throw Error('Removal unconfirmed. Read the queue again.')
+    return {queue}
+   }
+   await row.hover();await row.locator('#play-button,ytmusic-play-button-renderer').first().click()
+   await delay(800);return this.state()
+  }
+  const s=await this.state()
+  if(!s.title&&!s.duration&&!s.playing)throw Error('No active track.')
+  if(s.ad&&!['pause_playback','resume_playback','set_volume'].includes(name))throw Error('An ad is playing. Wait until the track begins.')
+  if(name==='pause_playback'||name==='resume_playback'){
+   const desired=name==='resume_playback'
+   if(s.playing!==desired)await bounded(p.evaluate(yes=>{const v=document.querySelector('video');if(yes)return v.play();v.pause()},desired),6000,'Still buffering. You can search for a different song.')
+   const after=await wait(async()=>{const x=await this.state();return x.playing===desired&&x})
+   if(!after)throw Error('Playback change not confirmed')
+   return after
+  }else if(name==='skip_to_next'||name==='skip_to_previous'){
+   await this.bar(name==='skip_to_next'?'Next':'Previous');if(!await wait(async()=>{const now=await this.state();return now.title&&(now.title!==s.title||now.artist!==s.artist||now.seconds+1<s.seconds||now.ad)},8000))throw Error('Track change unconfirmed. Check now playing.')
+  }else if(name==='set_volume'||name==='seek_to_position'){
+   await p.evaluate(({name,a})=>{
+    const v=document.querySelector('video')
+    if(name==='set_volume'){v.volume=a.percent/100;v.muted=a.percent===0;if(v.vmVolume)v.removeEventListener('loadedmetadata',v.vmVolume);v.vmVolume=()=>{v.volume=a.percent/100;v.muted=a.percent===0};v.addEventListener('loadedmetadata',v.vmVolume)}
+    else{if(a.seconds>=v.duration)throw Error('Position outside track');v.currentTime=a.seconds}
+   },{name,a});await delay(350)
+   if(name==='set_volume'){
+    const result=await wait(async()=>{const s=await this.state();if(s.volume===a.percent)return s
+     await p.evaluate(n=>{const v=document.querySelector('video');v.volume=n/100;v.muted=n===0},a.percent)
+    },2500)
+    if(!result)throw Error('Volume not confirmed.')
+    return result
+   }
+  }else if(name==='toggle_shuffle'){await this.bar('Shuffle')}
+  else if(name==='set_repeat'){
+   for(let i=0;i<3;i++){
+    const mode=(await this.state()).repeat?.toLowerCase()
+    if(mode?.includes(a.mode)||(a.mode==='all'&&mode==='repeat on'))return this.state()
+    await this.bar('Repeat')
+   }
+   throw Error('Repeat mode not verified.')
+  }else throw Error('Unknown command')
+  return this.state()
+ }
+}
+
+
+
+
+
+
+
+
