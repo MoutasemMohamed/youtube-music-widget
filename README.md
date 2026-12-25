@@ -7,16 +7,26 @@ Control YouTube Music from a small desktop widget or from Codex. Search in Arabi
 
 ## Setup
 
-Use 64-bit Windows with Brave, PowerShell 7, Node.js 20 or newer, and a Codex CLI that supports local plugin marketplaces. Make sure `node.exe` and `codex` are on your PATH. Download and extract the repository or clone it with Git. In PowerShell 7, run the following commands, skipping the first two if you already opened the project folder.
+### Standalone widget (no Codex or ChatGPT account required)
+
+You need 64-bit Windows, [Brave](https://brave.com/download/) and [Node.js 20 or newer](https://nodejs.org/). Download and extract the [ZIP](https://github.com/MoutasemMohamed/youtube-music-widget/archive/refs/heads/main.zip), or clone the repository with Git. Make sure Node is on PATH, then open PowerShell in the extracted project directory.
 
 ```powershell
-git clone https://github.com/MoutasemMohamed/youtube-music-widget.git
-Set-Location youtube-music-widget
 .\Install.ps1
 .\widget\MusicWidget.exe
 ```
 
-The installer registers the `local-music` marketplace and installs `youtube-music@local-music`. It fills in the local Node and server paths from `plugins/youtube-music/.mcp.template.json` and writes a Git-ignored `.mcp.json` beside it. Keep the project folder in place. Start a new Codex chat to use the plugin.
+The installer generates the local, Git-ignored MCP configuration for the bundled Node.js backend. It does not look for or install Codex. Keep the whole project directory in place. If you move it, rerun the installer to refresh the local paths.
+
+### Optional Codex integration
+
+If you already use Codex, install its CLI with local plugin marketplace support and ensure it is on PATH. Then run:
+
+```powershell
+.\Install.ps1 -WithCodex
+```
+
+This registers the local-music marketplace and installs youtube-music@local-music. Both the desktop widget and the optional Codex plugin use the bundled server and share the dedicated Brave player. Start a new Codex chat to use the integration. If you only want the widget, skip this step.
 
 For library and playlist access, run `.\plugins\youtube-music\SignIn.ps1`. **This closes the dedicated player.** Sign in privately with Google in the Brave window, then close that window before playing music. Check Premium separately in YouTube Music. Keep the player interface in English so the plugin can find its menus.
 
@@ -47,6 +57,7 @@ Playback can stall near one minute on some setups. If it does, pause the track a
 The widget executable is included. To rebuild it, close the widget and run `.\widget\Build.ps1` with the Windows .NET Framework compiler and WPF assemblies installed. Run the offline checks from the repository root in PowerShell 7.
 
 ```powershell
+.\tests\install-offline.ps1
 node tests/protocol.mjs
 node tests/account-state.mjs
 node tests/queue-guards.mjs
@@ -61,7 +72,7 @@ These checks do not verify live streaming, Premium access, or account changes.
 
 Search and playback requests go to YouTube Music. Codex tool results may include track metadata and requested library information. The local Node helper uses a Windows named pipe. Keep the dedicated browser profile, local mixes and any opt-in diagnostic logs under `%LOCALAPPDATA%\LocalMusic\YouTubeMusic-v2` private.
 
-To uninstall, close the dedicated player and widget. Remove the marketplace only if you no longer use it.
+To uninstall the standalone widget, close the dedicated player and widget and delete the extracted project folder. Your local profile and settings remain separate. If you enabled the optional Codex integration, remove its plugin and marketplace only if you no longer use them.
 
 ```powershell
 codex plugin remove youtube-music@local-music
