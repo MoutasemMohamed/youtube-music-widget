@@ -5,6 +5,7 @@ import {validate} from './tools.mjs'
 import {attachDiagnostics} from './diagnostics.mjs'
 import {origin,launch,search,tracks,delay,normalize,rank,clean} from './catalog.mjs'
 import {join} from 'node:path'
+import {detectBrowser} from './browser.mjs'
 import {readFileSync,writeFileSync,renameSync} from 'node:fs'
 const watch=id=>origin+'/watch?v='+id
 async function bounded(promise,ms,message){
@@ -18,7 +19,8 @@ const wait=async(fn,ms=5000)=>{
  return null
 }
 export class Player{
- constructor(dir,test=false){
+ constructor(dir,test=false,testOptions={}){
+  this.selectBrowser=test&&testOptions.selectBrowser||detectBrowser;this.launchBrowser=test&&testOptions.launchBrowser||launch;
   this.dir=dir;this.test=test;this.file=join(dir,'mixes.json');this.mixes={}
   try{this.mixes=JSON.parse(readFileSync(this.file,'utf8'))}catch(e){if(e.code!=='ENOENT')throw e}
   this.pending=Promise.resolve();this.timer=null;this.until=null
@@ -45,7 +47,8 @@ export class Player{
    return
   }
   if(this.ctx){const old=this.ctx;this.ctx=null;await old.close()}
-  const ctx=await launch(join(this.dir,'Brave'),this.test,visible)
+  this.browser=this.selectBrowser()
+  const ctx=await this.launchBrowser(join(this.dir,this.browser.profileDirectory),this.test,visible,this.browser)
   try{
    const session=await ctx.browser().newBrowserCDPSession()
    const {processInfo}=await session.send('SystemInfo.getProcessInfo')
@@ -63,7 +66,7 @@ export class Player{
  cancelTimer(){clearTimeout(this.timer);this.timer=null;this.until=null}
  async state(){
   const s=await bounded(this.page.evaluate(()=>{
-   if(location.origin!=='https://music.youtube.com')return {status:'Outside player. Finish sign-in in Brave.'}
+   if(location.origin!=='https://music.youtube.com')return {status:'Outside player. Finish sign-in in the dedicated browser.'}
    const bar=document.querySelector('ytmusic-player-bar,ytmusic-miniplayer'),v=document.querySelector('video')
    const el=q=>bar?.querySelector(q)
    const meta=navigator.mediaSession?.metadata;const text=q=>el(q)?.textContent.trim()||''
@@ -133,7 +136,7 @@ export class Player{
   await this.page.goto(watch(id),{waitUntil:'domcontentloaded',timeout:30000})
   let s=await wait(async()=>{const s=await this.state();return s.title&&s.playing&&s},6500)
   if(!s){await this.bar('Play').catch(()=>{});s=await wait(async()=>{const s=await this.state();return s.title&&s.playing&&s},4500)}
-  if(!s)throw Error('Playback was not confirmed. Check the dedicated Brave player for a prompt.')
+  if(!s)throw Error('Playback was not confirmed. Check the dedicated browser player for a prompt.')
   return {...s,requestedId:id}
  }
  async library(n,history=false){
@@ -141,7 +144,7 @@ export class Player{
   await p.goto(origin+(history?'/history':'/library/songs'),{waitUntil:'domcontentloaded',timeout:23000})
   if(!p.url().startsWith(origin+'/'))throw Error('Sign in using the dedicated player first.')
   const items=await tracks(p,n)
-  if(!items.length)throw Error('No visible songs. Sign in to the dedicated Brave player or add songs to the library.')
+  if(!items.length)throw Error('No visible songs. Sign in to the dedicated browser player or add songs to the library.')
   return items
  }
  async queue(){
@@ -217,7 +220,7 @@ export class Player{
    await p.getByText(/^(New playlist|Create new playlist)$/i).filter({visible:true}).first().click()
    const form=p.locator('ytmusic-playlist-form:visible,[role=dialog]:visible').last()
    await form.locator('input:visible,textarea:visible').first().fill(a.playlist)
-   if(!await form.getByText(/^Private$/i).first().isVisible())throw Error('Privacy is not confirmed as Private. Finish in Brave.')
+   if(!await form.getByText(/^Private$/i).first().isVisible())throw Error('Privacy is not confirmed as Private. Finish in the dedicated browser.')
    await form.getByText(/^Create$/).click()
   }else{
    const option=dialog.getByText(a.playlist,{exact:true})
@@ -282,7 +285,7 @@ export class Player{
    if(!hit)throw Error('No match')
    return {...await this.play(hit.id),match:hit}
   }
-  if(!p.url().startsWith(origin+'/'))throw Error('Complete sign-in in Brave first.')
+  if(!p.url().startsWith(origin+'/'))throw Error('Complete sign-in in the dedicated browser first.')
   if(name==='get_playback_state'||name==='now_playing')return this.state()
   if(name==='set_sleep_timer'){
    this.cancelTimer();this.until=new Date(Date.now()+a.minutes*60000).toISOString()

@@ -1,12 +1,12 @@
 {
   "name": "youtube-music",
-  "version": "2.1.1",
-  "description": "Search and control YouTube Music with a dedicated Brave player, Arabic song matching, queues, library recommendations and local mixes.",
+  "version": "2.2.0",
+  "description": "Search and control YouTube Music with a dedicated browser player, Arabic song matching, queues, library recommendations and local mixes.",
   "skills": "./skills/",
   "interface": {
     "displayName": "YouTube Music",
     "shortDescription": "Play music, manage Up next and discover tracks",
-    "longDescription": "Search and control YouTube Music with a dedicated Brave player, Arabic song matching, queues, library recommendations and local mixes.",
+    "longDescription": "Search and control YouTube Music with a dedicated browser player, Arabic song matching, queues, library recommendations and local mixes.",
     "developerName": "Local Music",
     "category": "Entertainment",
     "brandColor": "#ED1747",

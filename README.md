@@ -1,6 +1,6 @@
 # YouTube Music Widget for Windows
 
-Control YouTube Music from a small desktop widget or from Codex. Search in Arabic or English, manage Up next, and set a sleep timer. Both interfaces share a dedicated Brave player that runs in the background.
+Control YouTube Music from a small desktop widget or from Codex. Search in Arabic or English, manage Up next, and set a sleep timer. Both interfaces share a dedicated browser player that runs in the background.
 
 <p align="center"><img src="docs/mini.png" width="308" alt="Mini player with track title and playback controls"></p>
 <p align="center"><img src="docs/compact.png" width="378" alt="Compact widget with playback controls and search"></p>
@@ -9,12 +9,14 @@ Control YouTube Music from a small desktop widget or from Codex. Search in Arabi
 
 ### Standalone widget (no Codex or ChatGPT account required)
 
-You need 64-bit Windows, [Brave](https://brave.com/download/) and [Node.js 20 or newer](https://nodejs.org/). Download and extract the [ZIP](https://github.com/MoutasemMohamed/youtube-music-widget/archive/refs/heads/main.zip), or clone the repository with Git. Make sure Node is on PATH, then open PowerShell in the extracted project directory.
+You need 64-bit Windows, [Node.js 20 or newer](https://nodejs.org/) and one supported browser: Microsoft Edge, Google Chrome or Brave. Brave is not required. Download and extract the [ZIP](https://github.com/MoutasemMohamed/youtube-music-widget/archive/refs/heads/main.zip), or clone the repository with Git. Make sure Node is on PATH, then open PowerShell in the extracted project directory.
 
 ```powershell
 .\Install.ps1
 .\widget\MusicWidget.exe
 ```
+
+The widget automatically chooses your Windows default HTTPS browser if it is supported and installed. Otherwise it tries Edge, then Chrome, then Brave. Your standard browsing profile and Windows defaults are never changed. Each supported browser has its own dedicated music profile. If the default changes, close the dedicated player before starting it again; you may need to sign in in the new browser.
 
 The installer generates the local, Git-ignored MCP configuration for the bundled Node.js backend. It does not look for or install Codex. Keep the whole project directory in place. If you move it, rerun the installer to refresh the local paths.
 
@@ -26,9 +28,9 @@ If you already use Codex, install its CLI with local plugin marketplace support 
 .\Install.ps1 -WithCodex
 ```
 
-This registers the local-music marketplace and installs youtube-music@local-music. Both the desktop widget and the optional Codex plugin use the bundled server and share the dedicated Brave player. Start a new Codex chat to use the integration. If you only want the widget, skip this step.
+This registers the local-music marketplace and installs youtube-music@local-music. Both the desktop widget and the optional Codex plugin use the bundled server and share the dedicated browser player. Start a new Codex chat to use the integration. If you only want the widget, skip this step.
 
-For library and playlist access, run `.\plugins\youtube-music\SignIn.ps1`. **This closes the dedicated player.** Sign in privately with Google in the Brave window, then close that window before playing music. Check Premium separately in YouTube Music. Keep the player interface in English so the plugin can find its menus.
+For library and playlist access, run `.\plugins\youtube-music\SignIn.ps1`. **This closes the dedicated player.** Sign in privately with Google in the selected browser window, then close that window before playing music. Check Premium separately in YouTube Music. Keep the player interface in English so the plugin can find its menus.
 
 ## Using the widget
 
@@ -58,6 +60,7 @@ The widget executable is included. To rebuild it, close the widget and run `.\wi
 
 ```powershell
 .\tests\install-offline.ps1
+node tests/browser-selection.mjs
 node tests/protocol.mjs
 node tests/account-state.mjs
 node tests/queue-guards.mjs
@@ -65,6 +68,16 @@ node tests/logger-test.mjs
 .\tests\widget-offline.ps1
 .\tests\widget-collections-test.ps1
 ```
+
+To smoke-test an installed browser against a local synthetic page without streaming, run the following with the browser executable path:
+
+~~~powershell
+node tests/browser-launch-offline.mjs "C:\path\to\browser.exe"
+node tests/player-browser-offline.mjs "C:\path\to\browser.exe"
+.\tests\signin-offline.ps1
+~~~
+
+These use fresh profiles and verify browser window controls, the unrelated-process guard, simulated player controls and isolated sign-in selection.
 
 These checks do not verify live streaming, Premium access, or account changes.
 

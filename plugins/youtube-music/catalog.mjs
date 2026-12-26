@@ -1,5 +1,4 @@
-import fs from 'node:fs'
-import path from 'node:path'
+import {detectBrowser} from './browser.mjs'
 import {chromium} from './vendor/package/index.mjs'
 export const origin='https://music.youtube.com'
 export const delay=ms=>new Promise(r=>setTimeout(r,ms))
@@ -33,13 +32,8 @@ export function rank(items,q){
   return {...x,score}
  }).sort((a,b)=>b.score-a.score).map(({score,...x})=>x)
 }
-function executable(){
- const exe=[process.env.PROGRAMFILES,process.env.LOCALAPPDATA,'C:/Program Files'].filter(Boolean).map(d=>path.join(d,'BraveSoftware/Brave-Browser/Application/brave.exe')).find(f=>fs.existsSync(f))
- if(!exe)throw Error('Brave is required for the dedicated player.')
- return exe
-}
-export async function launch(profile,test=false,visible=false){
- const ctx=await chromium.launchPersistentContext(profile,{executablePath:executable(),headless:false,timeout:30000,chromiumSandbox:true,viewport:null,
+export async function launch(profile,test=false,visible=false,browser=detectBrowser()){
+ const ctx=await chromium.launchPersistentContext(profile,{executablePath:browser.executable,headless:false,timeout:30000,chromiumSandbox:true,viewport:null,
   ignoreDefaultArgs:['--enable-automation','--disable-extensions','--disable-component-update'],
   args:['--lang=en-US','--no-default-browser-check','--autoplay-policy=no-user-gesture-required',...(visible?[]:['--start-minimized']),...(test?['--mute-audio']:[])]})
  ctx.setDefaultTimeout(5500)

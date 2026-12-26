@@ -1,23 +1,31 @@
 $ErrorActionPreference = 'Stop'
-$profile = Join-Path $env:LOCALAPPDATA 'LocalMusic\YouTubeMusic-v2\Brave'
-$brave = @($env:ProgramFiles, $env:LOCALAPPDATA) | ForEach-Object {
-    Join-Path $_ 'BraveSoftware\Brave-Browser\Application\brave.exe'
-} | Where-Object {Test-Path -LiteralPath $_} | Select-Object -First 1
-if (!$brave) { throw 'Brave was not found.' }
+$config = Get-Content -LiteralPath (Join-Path $PSScriptRoot '.mcp.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$runtime = $config.mcpServers.youtube_music.command
+$server = Join-Path $PSScriptRoot 'server.mjs'
+$browser = & $runtime (Join-Path $PSScriptRoot 'browser.mjs') --describe | ConvertFrom-Json
+if ($LASTEXITCODE -or !$browser.executable -or !$browser.profile) { throw 'No supported browser was found.' }
+
+function Invoke-PlayerTool([string]$name) {
+    $request = @{jsonrpc='2.0';method='tools/call';id=1;params=@{name=$name;arguments=@{}}} | ConvertTo-Json -Depth 4 -Compress
+    $reply = $request | & $runtime $server | ConvertFrom-Json
+    if ($LASTEXITCODE -or $reply.error -or $reply.result.isError) { throw "Could not complete $name for the dedicated music player." }
+    $reply.result.structuredContent
+}
 function Get-MusicBrowser {
-    Get-CimInstance Win32_Process -Filter "Name='brave.exe'" | Where-Object {
-        $_.CommandLine -like "*$profile*" -and $_.CommandLine -notmatch '--type='
+    $exe = [IO.Path]::GetFileName($browser.executable)
+    $profilePattern = [Regex]::Escape($browser.profile)
+    Get-CimInstance Win32_Process -Filter "Name='$exe'" | Where-Object {
+        $_.CommandLine -match $profilePattern -and $_.CommandLine -notmatch '--type='
     }
 }
+# A running player may still use the previous Windows default. Close it via its own IPC,
+# never by stopping the user's ordinary browser.
+$status = Invoke-PlayerTool 'connection_status'
 $running = Get-MusicBrowser
-if ($running.CommandLine -match '--remote-debugging-pipe') {
-    $config = Get-Content (Join-Path $PSScriptRoot '.mcp.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $runtime = $config.mcpServers.youtube_music.command
-    $server = Join-Path $PSScriptRoot 'server.mjs'
-    $reply = '{"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"close_player","arguments":{}}}' | & $runtime $server | ConvertFrom-Json
-    if ($reply.result.structuredContent.open -ne $false) { throw 'Close the dedicated player first.' }
+if ($status.open -or $running.CommandLine -match '--remote-debugging-pipe') {
+    if ((Invoke-PlayerTool 'close_player').open -ne $false) { throw 'Close the dedicated player first.' }
     for ($i=0; $i -lt 15 -and (Get-MusicBrowser); $i++) { Start-Sleep -Milliseconds 600 }
-    if (Get-MusicBrowser) { throw 'The dedicated Brave profile is still running. Close its windows and retry.' }
+    if ((Get-MusicBrowser).CommandLine -match '--remote-debugging-pipe') { throw 'The dedicated music profile is still running. Close its windows and retry.' }
 }
-Start-Process -FilePath $brave -ArgumentList @("--user-data-dir=`"$profile`"", '--new-window', 'https://music.youtube.com/')
-Write-Output 'Sign in to YouTube Music in the new Brave window, then close that window before using the player.'
+Start-Process -FilePath $browser.executable -ArgumentList @("--user-data-dir=$([char]34)$($browser.profile)$([char]34)", '--new-window', '--no-default-browser-check', 'https://music.youtube.com/')
+Write-Output "Sign in privately to YouTube Music in the dedicated $($browser.name) window, then close that window before using the player."

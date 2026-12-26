@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
-// Only the top-level music window of the Brave child of this Node player.
+// Only top-level music windows of a supported browser child of this Node player.
 class MusicWindow {
     delegate bool Callback(IntPtr h,IntPtr arg);
     [DllImport("user32.dll")] static extern bool EnumWindows(Callback cb,IntPtr arg);
@@ -23,7 +23,9 @@ class MusicWindow {
         int pid;
         if(args.Length!=2 || !int.TryParse(args[0],out pid))return 2;
         var p=Process.GetProcessById(pid);
-        if(!p.ProcessName.Equals("brave",StringComparison.OrdinalIgnoreCase)||Parent(p)!=Parent(Process.GetCurrentProcess()))return 3;
+        int parent=Parent(p),caller=Parent(Process.GetCurrentProcess());
+        string name=p.ProcessName.ToLowerInvariant();
+        if(parent<=0||parent!=caller||(name!="brave"&&name!="chrome"&&name!="msedge"))return 3;
         bool show=args[1]=="show";
         if(!show && args[1]!="hide" && args[1]!="check")return 4;
         for(int t=0;t<40;t++){

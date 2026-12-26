@@ -77,7 +77,7 @@ if(process.argv[2]==='--player'){
  async function rpc(m){
   const p=m.params||{}
   switch(m.method){
-   case 'initialize':return {protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(p.protocolVersion)?p.protocolVersion:'2025-06-18',capabilities:{tools:{},resources:{}},serverInfo:{name:'youtube-music',version:'2.1.1'}}
+   case 'initialize':return {protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(p.protocolVersion)?p.protocolVersion:'2025-06-18',capabilities:{tools:{},resources:{}},serverInfo:{name:'youtube-music',version:'2.2.0'}}
    case 'ping':return {}
    case 'tools/list':return {tools}
    case 'resources/list':return {resources:[{uri:ui,name:'Music player',mimeType:'text/html;profile=mcp-app'}]}
