@@ -92,4 +92,10 @@ codex plugin remove youtube-music@local-music
 codex plugin marketplace remove local-music
 ```
 
+## Disclaimer for unofficial modifications
+
+This repository is the official source of the YouTube Music Widget. Any changes made outside this repository, including modified builds or redistributed copies, are unofficial unless explicitly approved by the repository owner.
+
+Anyone who modifies or redistributes a modified version is responsible for their own changes and any consequences arising from them, including malfunction, security or privacy issues, and data loss. To the extent permitted by applicable law, the original repository owner and maintainer are not responsible for damage or issues caused by third-party modifications. Modified versions should be clearly identified as unofficial and must not be represented as an official release.
+
 This independent project bundles Playwright Core. See its [LICENSE](plugins/youtube-music/vendor/package/LICENSE), [NOTICE](plugins/youtube-music/vendor/package/NOTICE) and [third-party notices](plugins/youtube-music/vendor/package/ThirdPartyNotices.txt).
