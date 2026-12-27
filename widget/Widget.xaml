@@ -11,6 +11,27 @@
    </ControlTemplate.Triggers>
   </ControlTemplate></Setter.Value></Setter>
  </Style>
+ <Style x:Key="ModeTab" TargetType="Button">
+  <Setter Property="Width" Value="37"/><Setter Property="Height" Value="23"/>
+  <Setter Property="Cursor" Value="Hand"/><Setter Property="Foreground" Value="#F2E5EE"/>
+  <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+   <Border x:Name="face" CornerRadius="12" Background="Transparent" BorderThickness="1" BorderBrush="Transparent">
+    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+   </Border>
+   <ControlTemplate.Triggers>
+    <Trigger Property="IsEnabled" Value="False"><Setter TargetName="face" Property="Opacity" Value=".47"/></Trigger>
+    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="face" Property="Background" Value="#614357"/></Trigger>
+    <Trigger Property="Tag" Value="active">
+     <Setter TargetName="face" Property="Background" Value="#FF8DA6"/>
+     <Setter TargetName="face" Property="Opacity" Value="1"/>
+     <Setter Property="Foreground" Value="#351528"/>
+    </Trigger>
+    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="face" Property="BorderBrush" Value="White"/></Trigger>
+    <Trigger Property="IsPressed" Value="True"><Setter TargetName="face" Property="Opacity" Value=".7"/></Trigger>
+   </ControlTemplate.Triggers>
+  </ControlTemplate></Setter.Value></Setter>
+ </Style>
  <Style x:Key="DrawerTab" TargetType="Button">
   <Setter Property="Foreground" Value="#DFD5E1"/><Setter Property="Cursor" Value="Hand"/>
   <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="FontSize" Value="12.5"/>
@@ -81,17 +102,32 @@
  <Grid x:Name="FullPlayer" Margin="18,8,18,14">
  <Grid.RowDefinitions><RowDefinition Height="35"/><RowDefinition Height="91"/><RowDefinition Height="25"/><RowDefinition Height="59"/><RowDefinition Height="52"/><RowDefinition Height="35"/><RowDefinition Height="*"/></Grid.RowDefinitions>
  <Grid x:Name="Header" Background="Transparent">
+  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
   <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
    <Grid Width="19" Height="19"><Ellipse Fill="#FF4368"/><Ellipse Margin="3" Stroke="White"/><Path Fill="White" Data="M8,6 L8,13 13,9.5Z"/></Grid>
    <TextBlock Text="YouTube Music" FontSize="13" FontWeight="SemiBold" Margin="7,0,0,1"/>
   </StackPanel>
-  <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Margin="0,0,-7,0">
-   <Button x:Name="Pin" ToolTip="Keep on top" FontFamily="Segoe MDL2 Assets" Content="&#xE718;"/>
+  <Border Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="15" Padding="2"
+          Background="#201B25" BorderBrush="#59404F" BorderThickness="1">
+   <StackPanel x:Name="ModeTabs" Orientation="Horizontal">
+    <Button x:Name="SongTab" Style="{StaticResource ModeTab}" AutomationProperties.Name="Song">
+     <Path Fill="{Binding Foreground,RelativeSource={RelativeSource AncestorType=Button}}"
+       Data="M4,2 L13,0 V10 A2.7,2.3 0 1 1 11.4,7.9 V4 L5.6,5.3 V12 A2.7,2.3 0 1 1 4,9.9 Z"/>
+    </Button>
+    <Button x:Name="VideoTab" Style="{StaticResource ModeTab}" AutomationProperties.Name="Video">
+     <Grid Width="16" Height="12">
+      <Rectangle RadiusX="2.5" RadiusY="2.5" StrokeThickness="1.5" Stroke="{Binding Foreground,RelativeSource={RelativeSource AncestorType=Button}}"/>
+      <Path Fill="{Binding Foreground,RelativeSource={RelativeSource AncestorType=Button}}" Data="M6,3 L11,6 6,9Z"/>
+     </Grid>
+    </Button>
+   </StackPanel>
+  </Border>
+  <StackPanel Grid.Column="2" HorizontalAlignment="Right" Orientation="Horizontal" Margin="0,0,-7,0">
    <Button x:Name="More" ToolTip="Options" FontFamily="Segoe MDL2 Assets" Content="&#xE712;"/>
    <Button x:Name="Fold" ToolTip="Minimize to song strip" AutomationProperties.Name="Minimize to song strip">
     <Path Stroke="#EEE9F1" StrokeThickness="1.5" Data="M0,1 H12"/>
    </Button>
-   <Button x:Name="Close" ToolTip="Close widget · keep music playing" FontFamily="Segoe MDL2 Assets" FontSize="11" Content="&#xE8BB;"/>
+   <Button x:Name="Close" ToolTip="Close widget and stop music" AutomationProperties.Name="Close widget and stop music" FontFamily="Segoe MDL2 Assets" FontSize="11" Content="&#xE8BB;"/>
   </StackPanel>
  </Grid>
  <Grid Grid.Row="1" Margin="0,6">

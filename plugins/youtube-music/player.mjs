@@ -3,11 +3,23 @@ import {promisify} from 'node:util'
 import {fileURLToPath} from 'node:url'
 import {validate} from './tools.mjs'
 import {attachDiagnostics} from './diagnostics.mjs'
+import {videoControls} from './video.mjs'
 import {origin,launch,search,tracks,delay,normalize,rank,clean} from './catalog.mjs'
 import {join} from 'node:path'
 import {detectBrowser} from './browser.mjs'
 import {readFileSync,writeFileSync,renameSync} from 'node:fs'
 const watch=id=>origin+'/watch?v='+id
+async function cancellable(signal,operation){
+ if(!signal)return operation()
+ signal.throwIfAborted()
+ let abort
+ const interrupted=new Promise((_,reject)=>{
+  abort=()=>reject(signal.reason)
+  signal.addEventListener('abort',abort,{once:true})
+ })
+ try{return await Promise.race([operation(),interrupted])}
+ finally{signal.removeEventListener('abort',abort)}
+}
 async function bounded(promise,ms,message){
  let alarm
  try{return await Promise.race([promise,new Promise((_,reject)=>{alarm=setTimeout(()=>reject(Error(message)),ms)})])}
@@ -25,13 +37,31 @@ export class Player{
   try{this.mixes=JSON.parse(readFileSync(this.file,'utf8'))}catch(e){if(e.code!=='ENOENT')throw e}
   this.pending=Promise.resolve();this.timer=null;this.until=null
  }
+ cancelSearch(){
+  if(!this.request||this.request.signal.aborted)return false
+  this.request.abort(Error('Playback request superseded.'))
+  return true
+ }
  run(name,a={}){
   if(name==='connection_status')return this.act(name,a)
   if(name==='get_playback_state'||name==='now_playing'){
    if(!this.ctx||!this.page||this.page.isClosed())return Promise.resolve({open:false})
    return this.state()
   }
-  const p=this.pending.then(()=>this.act(name,a))
+  if(name==='start_playback'||name==='close_player')this.cancelSearch()
+  const request=name==='start_playback'?(this.request=new AbortController()):null
+  const p=this.pending.then(async()=>{
+   try{
+    request?.signal.throwIfAborted()
+    return await this.act(name,a,request?.signal)
+   }
+   finally{
+    if(request&&this.request===request)this.request=null
+    // Only library/history and recommendations use a separate scratch page.
+    const catalog=this.catalog
+    if(catalog&&!catalog.isClosed())await catalog.close().catch(()=>{})
+   }
+  })
   this.pending=p.catch(()=>{})
   return p
  }
@@ -41,25 +71,53 @@ export class Player{
   this.visible=Number(stdout.trim())>0
   return this.visible
  }
+ // Keep ownership until the context has actually closed. A failed close must
+ // never allow an upgrade to open a second browser on the same profile.
+ async closeContext(ctx=this.ctx){
+  if(!ctx)return
+  if(this.closingCtx===ctx&&this.closingPromise)return this.closingPromise
+  this.closingCtx=ctx
+  const operation=Promise.resolve().then(async()=>{
+   try{
+    await ctx.close()
+    if(this.ctx===ctx){this.ctx=null;this.catalog=null;this.cancelTimer()}
+   }catch(error){
+    if(this.ctx===ctx)throw error
+    // A genuine context-close event may already have confirmed shutdown.
+   }finally{
+    if(this.closingCtx===ctx){this.closingCtx=null;this.closingPromise=null}
+   }
+  })
+  this.closingPromise=operation
+  return operation
+ }
  async open(visible=false){
   if(this.ctx&&this.page&&!this.page.isClosed()){
-   if(this.catalog.isClosed())this.catalog=await this.ctx.newPage()
    return
   }
-  if(this.ctx){const old=this.ctx;this.ctx=null;await old.close()}
+  if(this.ctx)await this.closeContext()
   this.browser=this.selectBrowser()
   const ctx=await this.launchBrowser(join(this.dir,this.browser.profileDirectory),this.test,visible,this.browser)
+  this.ctx=ctx;this.page=null;this.catalog=null;this.awaitingTrack=null
+  ctx.on('close',()=>{if(this.ctx===ctx){this.ctx=null;this.cancelTimer()}})
   try{
    const session=await ctx.browser().newBrowserCDPSession()
    const {processInfo}=await session.send('SystemInfo.getProcessInfo')
    await session.detach()
    this.playerPid=processInfo.find(p=>p.type==='browser').id
    await this.windowMode(visible?'show':'hide')
-  }catch(e){await ctx.close();throw Error('Unable to set the music window mode: '+e.message)}
-  this.ctx=ctx;this.catalog=ctx.pages().find(t=>t.url()==='about:blank')||await ctx.newPage()
-  this.page=await ctx.newPage();this.page.on('close',()=>{if(this.ctx===ctx){this.ctx=null;this.cancelTimer();ctx.close().catch(()=>{})}})
+  }catch(e){await this.closeContext(ctx);throw Error('Unable to set the music window mode: '+e.message)}
+  const pages=ctx.pages()
+  const music=t=>t.url().startsWith(origin+'/')
+  try{
+   this.page=pages.find(t=>t.url()==='about:blank')||pages.find(music)||await ctx.newPage()
+   for(const tab of pages){
+    if(tab!==this.page&&music(tab)&&!tab.isClosed())await tab.close()
+   }
+  }catch(e){await this.closeContext(ctx);throw e}
+  this.ctx=ctx;this.catalog=null;this.awaitingTrack=null
+  this.page.on('close',()=>{if(this.ctx===ctx&&this.closingCtx!==ctx){this.cancelTimer();this.closeContext(ctx).catch(()=>{})}})
   attachDiagnostics(this.page,this.dir)
-  ctx.on('close',()=>{if(this.ctx===ctx){this.ctx=null;this.cancelTimer()}})
   if(!visible)await this.windowMode('hide')
   await this.page.goto(origin,{waitUntil:'domcontentloaded',timeout:30000})
  }
@@ -88,7 +146,7 @@ export class Player{
     }
    }
    return {title:text('.title')||meta?.title||'',artist:text('.byline a')||text('.byline')||meta?.artist||'',art:meta?.artwork?.at(-1)?.src||el('img')?.src||'',
-    id:new URL(location.href).searchParams.get('v'),ad:!!ad,
+    id:new URL(el('a[href*="/watch?v="]')?.href||location.href).searchParams.get('v'),ad:!!ad,
     playing:!!v&&!v.paused&&!v.ended,seconds:Math.floor(v?.currentTime||0),
     paused:v?.paused??null,seeking:v?.seeking??null,bufferEnd,
     buffering:!!v&&!v.paused&&!v.ended&&!v.seeking&&v.readyState<3,
@@ -104,6 +162,20 @@ export class Player{
   s.stalled=!!s.mediaError||!!(this.stuck&&Date.now()-this.stuck.since>6500)
   if(s.stalled)s.buffering=true
   if(s.id)s.url=watch(s.id)
+  if(s.id&&!s.ad){
+   // A disappearing video element must not break normal playback polling.
+   const modes=await bounded(this.page.evaluate(videoControls),1000,'Video status unavailable').catch(()=>null)
+   if(modes)Object.assign(s,modes)
+  }
+  if(this.awaitingTrack){
+   s.requestedId=this.awaitingTrack
+   s.pendingPlayback=true
+   if(!s.ad&&s.playing&&!s.buffering&&!s.stalled&&!s.seeking&&s.id&&s.title){
+    s.pendingPlayback=false
+    s.playbackConfirmed=s.id===this.awaitingTrack
+    this.awaitingTrack=null
+   }
+  }
   return {...s,background:!this.visible,sleepUntil:this.until}
  }
  async bar(action){
@@ -130,12 +202,33 @@ export class Player{
   if(!clicked)throw Error('Control unavailable: '+action+'. Expand the player or use its visible controls.')
   await delay(420);if(opened)await p.keyboard.press('Escape')
  }
- async play(id){
+ async play(id,signal){
   if(!/^[\w-]{11}$/.test(id))throw Error('Invalid track ID')
-  this.stuck=null
-  await this.page.goto(watch(id),{waitUntil:'domcontentloaded',timeout:30000})
-  let s=await wait(async()=>{const s=await this.state();return s.title&&s.playing&&s},6500)
-  if(!s){await this.bar('Play').catch(()=>{});s=await wait(async()=>{const s=await this.state();return s.title&&s.playing&&s},4500)}
+  signal?.throwIfAborted()
+  this.stuck=null;this.awaitingTrack=null
+  await cancellable(signal,()=>this.page.goto(watch(id),{waitUntil:'domcontentloaded',timeout:30000}))
+  const confirm=async ms=>{
+   const end=Date.now()+ms
+   do{
+    signal?.throwIfAborted()
+    const s=await this.state().catch(()=>null)
+    signal?.throwIfAborted()
+    if(s?.playing&&s.ad){
+     this.awaitingTrack=id
+     return {...s,pendingPlayback:true,playbackConfirmed:false}
+    }
+    if(s?.playing&&!s.buffering&&!s.stalled&&!s.seeking&&s.id===id&&s.title)return {...s,playbackConfirmed:true}
+    await delay(220)
+   }while(Date.now()<end)
+  }
+  let s=await confirm(6500)
+  if(!s){
+   signal?.throwIfAborted()
+   const current=await this.state()
+   signal?.throwIfAborted()
+   if(current.id===id&&!current.playing&&!current.ad)await this.bar('Play').catch(()=>{})
+   s=await confirm(4500)
+  }
   if(!s)throw Error('Playback was not confirmed. Check the dedicated browser player for a prompt.')
   return {...s,requestedId:id}
  }
@@ -194,14 +287,20 @@ export class Player{
   await p.waitForURL(u=>u.pathname==='/search'&&u.searchParams.get('q')===q)
   await delay(750)
  }
+ async lookup(query,n=8){
+  const q=clean(query)
+  await this.searchInPlayer(q)
+  const found=await tracks(this.page,30,'ytmusic-search-page ytmusic-card-shelf-renderer,ytmusic-search-page ytmusic-responsive-list-item-renderer')
+  return {query:q,results:rank(found,q).slice(0,n),url:this.page.url()}
+ }
  async saveOrQueue(name,a){
-  const p=this.page,hit=(await search(this.catalog,a.query,1)).results[0]
+  const p=this.page,hit=(await this.lookup(a.query,1)).results[0]
   if(!hit)throw Error('No song found')
   const before=await this.state()
   if(name==='add_to_queue'&&!before.title)throw Error('Start a song first.')
   const count=async()=> (await this.queue()).filter(r=>normalize(r.title)===normalize(hit.title)).length
   const old=name==='add_to_queue'?await count():0
-  await this.searchInPlayer(clean(a.query))
+  if(name==='add_to_queue')await this.searchInPlayer(clean(a.query))
   let row=p.locator('ytmusic-search-page ytmusic-card-shelf-renderer,ytmusic-search-page ytmusic-responsive-list-item-renderer').filter({has:p.locator('a[href*="watch?v='+hit.id+'"]')}).first()
   if(!await row.count()){
    const candidates=p.locator('ytmusic-search-page ytmusic-card-shelf-renderer,ytmusic-search-page ytmusic-responsive-list-item-renderer').filter({has:p.getByText(hit.title,{exact:true})})
@@ -231,8 +330,13 @@ export class Player{
   const notice=await p.locator('ytmusic-notification-action-renderer:visible,ytmusic-toast:visible,tp-yt-paper-toast:visible').first().innerText({timeout:1600}).catch(()=>'')
   return {track:hit,playlist:a.playlist,notice,confirmation:notice||'Not verified. Check the playlist before retrying.'}
  }
- async act(name,a){
+ async act(name,a,signal){
   if(name==='connection_status')return {open:!!this.ctx&&!!this.page&&!this.page.isClosed(),background:!!this.ctx&&!this.visible,sleepUntil:this.until}
+  if(name==='widget_video_mode'){
+   if(!this.ctx||!this.page||this.page.isClosed())throw Error('Play a song first.')
+   await bounded(this.page.evaluate(videoControls,{action:a.mode,id:a.id}),11000,'Video switch timed out.')
+   return this.state()
+  }
   if(name==='list_mixes')return {mixes:Object.entries(this.mixes).map(([name,v])=>({name,count:v.length}))}
   if(name==='get_mix'){if(!Object.hasOwn(this.mixes,a.name))throw Error('Unknown mix');return {tracks:this.mixes[a.name]}}
   if(name==='save_mix'){
@@ -242,13 +346,17 @@ export class Player{
    return {saved:a.name,count:a.ids.length,location:'local'}
   }
   if(name==='clear_sleep_timer'){this.cancelTimer();return {sleepUntil:null}}
-  if(name==='close_player'){this.cancelTimer();const old=this.ctx;this.ctx=null;await this.card?.close().catch(()=>{});await old?.close();return {open:false}}
+  if(name==='close_player'){await this.card?.close().catch(()=>{});await this.closeContext();this.cancelTimer();return {open:false}}
   if(!this.ctx&&!['open_player','open_card','search','start_playback','get_library','get_history','recommend','create_playlist','add_playlist_item'].includes(name))throw Error('Player closed. Open it or start playback first.')
   if(name==='hide_player'){
    await this.windowMode('hide')
    return this.state()
   }
   await this.open(name==='open_player'||name==='open_card')
+  signal?.throwIfAborted()
+  if(['get_library','get_history','recommend'].includes(name)){
+   if(!this.catalog||this.catalog.isClosed())this.catalog=await this.ctx.newPage()
+  }
   if(name==='open_player'||name==='open_card')await this.windowMode('show')
   const p=this.page
   if(name==='open_card'){
@@ -264,7 +372,7 @@ export class Player{
    await this.card.bringToFront();return this.state()
   }
   if(name==='open_player'){await p.bringToFront();return this.state()}
-  if(name==='search')return search(this.catalog,a.query,a.limit)
+  if(name==='search')return this.lookup(a.query,a.limit)
   if(name==='get_library'||name==='get_history')return {tracks:await this.library(a.limit||25,name==='get_history')}
   if(name==='recommend'){
    const seeds=a.seed?[{title:a.seed,artist:a.seed}]:await this.library(35)
@@ -280,10 +388,13 @@ export class Player{
    return {basedOn:artists,tracks:[...new Set([...sorted,...candidates])].slice(0,a.limit||8)}
   }
   if(name==='start_playback'){
-   if(a.id)return this.play(a.id)
-   const hit=(await search(this.catalog,a.query,1)).results[0]
+   if(a.id)return this.play(a.id,signal)
+   // A replacement song can navigate the player itself. A late result must
+   // never navigate the tab back to a previously requested recording.
+   const hit=(await cancellable(signal,()=>search(p,a.query,1))).results[0]
+   signal?.throwIfAborted()
    if(!hit)throw Error('No match')
-   return {...await this.play(hit.id),match:hit}
+   return {...await this.play(hit.id,signal),match:hit}
   }
   if(!p.url().startsWith(origin+'/'))throw Error('Complete sign-in in the dedicated browser first.')
   if(name==='get_playback_state'||name==='now_playing')return this.state()

@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference='Stop'
+$ErrorActionPreference='Stop'
 
 $dest=Join-Path ([IO.Path]::GetTempPath()) ('music-widget-'+[Guid]::NewGuid().ToString('N'))
 $src=Join-Path $PSScriptRoot '../widget'
@@ -21,6 +21,7 @@ $mock=@"
    if(tool=="remove_from_queue")removes++;
    await Task.Delay(tool=="start_playback"?100:10);
    if(fail)throw new Exception("Offline error");
+   if(tool=="close_player")return Pack(new{open=false});
    if(tool=="pause_playback"||tool=="resume_playback")return Pack(new{playing=tool=="resume_playback",title="أغنية جديدة",duration=200});
    if(tool=="get_playback_state")return Pack(new{playing=true,title="Current",duration=200,id="abcdefghijk"});
    if(tool=="get_queue"||tool=="remove_from_queue"){

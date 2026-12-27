@@ -1,6 +1,10 @@
 # YouTube Music Widget for Windows
 
+**Release 2.0 (widget/backend version 2.2.2):** one-tab playback, improved Song/Video picture-in-picture eligibility, safer shutdown and revision-aware helper migration. Release 1.0 preserves the preceding public version.
+
 Control YouTube Music from a small desktop widget or from Codex. Search in Arabic or English, manage Up next, and set a sleep timer. Both interfaces share a dedicated browser player that runs in the background.
+
+The screenshots below use synthetic widget test data, not a connected account.
 
 <p align="center"><img src="docs/mini.png" width="308" alt="Mini player with track title and playback controls"></p>
 <p align="center"><img src="docs/compact.png" width="378" alt="Compact widget with playback controls and search"></p>
@@ -9,7 +13,7 @@ Control YouTube Music from a small desktop widget or from Codex. Search in Arabi
 
 ### Standalone widget (no Codex or ChatGPT account required)
 
-You need 64-bit Windows, [Node.js 20 or newer](https://nodejs.org/) and one supported browser: Microsoft Edge, Google Chrome or Brave. Brave is not required. Download and extract the [ZIP](https://github.com/MoutasemMohamed/youtube-music-widget/archive/refs/heads/main.zip), or clone the repository with Git. Make sure Node is on PATH, then open PowerShell in the extracted project directory.
+You need 64-bit Windows, [Node.js 20 or newer](https://nodejs.org/) and one supported browser: Microsoft Edge, Google Chrome or Brave. Brave is not required. Download and extract the [portable ZIP from Release 2.0](https://github.com/MoutasemMohamed/youtube-music-widget/releases/tag/v2.0), or clone the repository with Git. Make sure Node is on PATH, then open PowerShell in the extracted project directory.
 
 ```powershell
 .\Install.ps1
@@ -34,10 +38,15 @@ For library and playlist access, run `.\plugins\youtube-music\SignIn.ps1`. **Thi
 
 ## Using the widget
 
-- **Play** by typing a song and artist and pressing Enter. If a search is loading, the most recent pending search runs next.
-- **Shrink** with the minus button. Drag the strip to move it and double-click the title to expand. The pin keeps the widget on top.
+- **Play** by typing a song and artist and pressing Enter. Song searches and playback reuse one dedicated YouTube Music tab. A newer search cancels the previous lookup. Changing songs navigates away from the old song, even if the replacement search finds no match.
+- **Video** (screen icon) opens a movable picture-in-picture window for the current song using the same tab. The button is unavailable during ads or when YouTube Music has no genuinely available native Video format or confirmed video-only media. Album art inside a rectangular HTML video element is not treated as a video. The browser may still deny PiP. Choose **Song** (music notes) to close the window and switch back to the audio version when available. For a video-only recording this hides the picture and leaves the same recording playing. A new search can close the floating window. Use Video again on the next track.
+- **Shrink** with the minus button. Drag the strip to move it and double-click the title to expand.
 - **Set a sleep timer** with the clock. It pauses the dedicated player while the computer is awake.
-- **Close** the widget to keep listening. Choose **⋯ → Stop and close player** to stop playback too.
+- **Close** or press Alt+F4 to stop the dedicated player and exit. If shutdown cannot be confirmed, the widget stays open with a retry message. Choose **⋯ → Minimize** to keep listening, or **⋯ → Stop and close player** to stop playback and keep the widget open.
+- **Idle warning** works while the widget is open, including when minimized. After an hour with the background player paused or stopped and no widget interaction, a popup gives you five minutes to select **Continue**. This starts a fresh hour without resuming a paused song. If the countdown expires and the player is still idle, only the dedicated player closes. The widget stays ready for a new search. Playing music, ads, an active sleep timer or a visible player prevent the idle shutdown.
+- **Memory use** is designed to be lower by reusing the playback tab. Actual active-playback memory depends on the browser and media. Library, history and recommendation requests use a temporary page that closes afterward. The widget checks playback without a separate Node monitor and releases its command helper between uses. Starting the widget alone does not launch a browser.
+
+After an upgrade, exit the old widget and reopen it from the desktop shortcut. The first new song request closes an older dedicated helper before starting the updated one. Updated clients coordinate startup and newest playback intent across processes; legacy installed clients do not participate until updated. The browser profile and sign-in are preserved.
 
 <p align="center">
   <img src="docs/queue.png" width="378" alt="Up next panel with queue actions">
@@ -63,10 +72,17 @@ The widget executable is included. To rebuild it, close the widget and run `.\wi
 node tests/browser-selection.mjs
 node tests/protocol.mjs
 node tests/account-state.mjs
+node tests/catalog-memory.mjs
+node tests/single-tab.mjs
+node tests/session-upgrade.mjs
+node tests/startup-singleton.mjs
+node tests/video-mode.mjs
 node tests/queue-guards.mjs
 node tests/logger-test.mjs
 .\tests\widget-offline.ps1
+.\tests\widget-idle.ps1
 .\tests\widget-collections-test.ps1
+.\tests\widget-close.ps1
 ```
 
 To smoke-test an installed browser against a local synthetic page without streaming, run the following with the browser executable path:
@@ -74,12 +90,14 @@ To smoke-test an installed browser against a local synthetic page without stream
 ~~~powershell
 node tests/browser-launch-offline.mjs "C:\path\to\browser.exe"
 node tests/player-browser-offline.mjs "C:\path\to\browser.exe"
+node tests/video-browser-offline.mjs "C:\path\to\browser.exe"
+node tests/playback-continuity-offline.mjs "C:\path\to\browser.exe"
 .\tests\signin-offline.ps1
 ~~~
 
 These use fresh profiles and verify browser window controls, the unrelated-process guard, simulated player controls and isolated sign-in selection.
 
-These checks do not verify live streaming, Premium access, or account changes.
+The continuity test uses two local silent PCM blobs, advances the browser media position beyond 59 seconds, verifies a natural move into the second item in the same tab, and closes the isolated browser. These checks do not verify upstream YouTube streaming, Premium access, real-site ads/format availability, or account changes.
 
 ## Privacy and removal
 
@@ -99,3 +117,5 @@ This repository is the official source of the YouTube Music Widget. Any changes 
 Anyone who modifies or redistributes a modified version is responsible for their own changes and any consequences arising from them, including malfunction, security or privacy issues, and data loss. To the extent permitted by applicable law, the original repository owner and maintainer are not responsible for damage or issues caused by third-party modifications. Modified versions should be clearly identified as unofficial and must not be represented as an official release.
 
 This independent project bundles Playwright Core. See its [LICENSE](plugins/youtube-music/vendor/package/LICENSE), [NOTICE](plugins/youtube-music/vendor/package/NOTICE) and [third-party notices](plugins/youtube-music/vendor/package/ThirdPartyNotices.txt).
+
+**2.2.2 format eligibility:** only real interactive, enabled site format controls are used for Song/Video switching; false selected attributes and placeholder album-art rectangles are ignored. Video-only PiP requires explicit matching in-page video metadata. Uncertain availability fails closed rather than opening album art.

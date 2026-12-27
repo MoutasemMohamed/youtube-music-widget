@@ -1,5 +1,6 @@
-using System;
+﻿using System;
 using System.IO;
+using System.IO.Pipes;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -24,6 +25,8 @@ class Widget {
  Window w;bool busy,playing,active,closed,hasTimer,background,connected,canContinue;
  readonly Bridge commands=new Bridge(),monitor=new Bridge();
  string nextSearch,submittedSearch,trackId;int generation;
+ Task cancelling;
+ bool allowClose,reopen;
  int previous=65;string art="",repeat="";DateTime notice;DispatcherTimer timer=new DispatcherTimer();
  T Get<T>(string name) where T:class{return (T)w.FindName(name);}
  Button B(string n){return Get<Button>(n);}
@@ -37,8 +40,47 @@ class Widget {
  static Brush color(string value){return (Brush)new BrushConverter().ConvertFromString(value);}
  sealed class Bridge {
  Process node;StreamWriter writer;int id;
+ static async Task<D> ReadPlayer(string tool,object args){
+  string marker=Path.Combine(Path.GetDirectoryName(settings),"YouTubeMusic-v2","player.json");
+  var offline=new D{{"open",false}};
+  if(!File.Exists(marker))return offline;
+  var codec=new JavaScriptSerializer();
+  var info=codec.Deserialize<D>(File.ReadAllText(marker));
+  if(tool=="widget_cancel_search"&&!Yes(info,"singleTab"))return new D{{"unsupported",true}};
+  string key=Val(info,"id");
+  Guid guid;
+  if(!Guid.TryParseExact(key,"D",out guid)){
+   if(tool=="close_player")throw new Exception("Invalid player session marker.");
+   return offline;
+  }
+  using(var pipe=new NamedPipeClientStream(".","local-music-"+key,PipeDirection.InOut,PipeOptions.Asynchronous)){
+   try{await Task.Run(()=>pipe.Connect(tool=="close_player"?4000:350));}
+   catch(TimeoutException){
+    if(tool=="close_player"&&File.Exists(marker))throw new Exception("Player did not respond.");
+    return offline;
+   }
+   using(var output=new StreamWriter(pipe,utf,1024,true))
+   using(var input=new StreamReader(pipe,utf,false,1024,true)){
+    output.AutoFlush=true;
+    await output.WriteLineAsync(codec.Serialize(new{name=tool,args=args??new object()}));
+    var read=input.ReadLineAsync();
+    int timeout=tool=="close_player"?150000:tool=="widget_idle_close"?30000:tool=="widget_video_mode"?20000:5000;
+    if(await Task.WhenAny(read,Task.Delay(timeout))!=read)
+     throw new Exception("Player timed out.");
+    var line=await read;
+    if(line==null)throw new Exception("Player connection closed.");
+    var reply=codec.Deserialize<D>(line);
+    if(reply.ContainsKey("error"))throw new Exception(Val(reply,"error"));
+    var state=(D)reply["value"];
+    state["session"]=key;
+    state["widgetIdleClose"]=Yes(info,"widgetIdleClose");
+    return state;
+   }
+  }
+ }
  public void Close(){
   try{if(writer!=null)writer.Dispose();}catch{}
+  if(node!=null)node.Dispose();
   writer=null;node=null;
  }
  void Connect(){
@@ -53,6 +95,9 @@ class Widget {
   writer=new StreamWriter(node.StandardInput.BaseStream,utf){AutoFlush=true};
  }
  public async Task<D> Call(string tool,object args=null){
+  if(tool=="connection_status"||tool=="get_playback_state"||tool=="widget_idle_close"||
+     tool=="widget_cancel_search"||tool=="widget_video_mode"||tool=="close_player")
+   return await ReadPlayer(tool,args);
   if(node==null||node.HasExited)Connect();
   var req=new {jsonrpc="2.0",id=++id,method="tools/call",@params=new {name=tool,arguments=args??new object()}};
   await writer.WriteLineAsync(json.Serialize(req));
@@ -72,6 +117,53 @@ class Widget {
  void ShowNote(string s,int seconds){
   notice=DateTime.UtcNow.AddSeconds(seconds);L("Status").Text=s;L("Status").ToolTip=s;
  }
+ readonly Stopwatch clock=Stopwatch.StartNew();
+ readonly DispatcherTimer countdown=new DispatcherTimer();
+ long idleSince=-1,warningSince=-1,lastCommand;
+ string idleSession="";
+ Window warning;
+ TextBlock remaining;
+ Button keep;
+ void ResetIdle(){
+  countdown.Stop();
+  idleSince=warningSince=-1;
+  if(warning!=null){var old=warning;warning=null;old.Close();}
+ }
+ void Warn(long now){
+  warningSince=now;
+  var box=new StackPanel{Margin=new Thickness(22)};
+  var white=Brushes.White;
+  box.Children.Add(new TextBlock{Text="Still listening?",Foreground=white,FontSize=22,FontWeight=FontWeights.SemiBold});
+  box.Children.Add(new TextBlock{Text="YouTube Music has been idle for an hour. The background player will close in 5 minutes to free memory. The widget will stay open.",TextWrapping=TextWrapping.Wrap,Foreground=white,FontSize=14,Margin=new Thickness(0,10,0,12)});
+  remaining=new TextBlock{Foreground=color("#FF93A9"),FontSize=18};
+  box.Children.Add(remaining);
+  keep=new Button{Content="Continue",IsDefault=true,Height=36,FontSize=15,Margin=new Thickness(0,14,0,0),Background=color("#FF93A9"),Foreground=Brushes.Black};
+  keep.Click+=(s,e)=>ResetIdle();
+  box.Children.Add(keep);
+  warning=new Window{Title="YouTube Music · Inactivity",Content=box,Width=365,SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,Background=color("#241B29"),WindowStartupLocation=WindowStartupLocation.CenterScreen,Topmost=true,ShowActivated=false};
+  warning.Closing+=(s,e)=>{if(warning==s){e.Cancel=true;warning.WindowState=WindowState.Minimized;}};
+  warning.Show();countdown.Start();
+ }
+ long ShowCountdown(long now){
+  long left=300000-(now-warningSince);
+  remaining.Text=left<=0?"Checking playback…":"Closing in "+Time((int)((left+999)/1000));
+  return left;
+ }
+ void CheckIdle(D state,long now){
+  string session=Val(state,"session");
+  if(session!=idleSession){ResetIdle();idleSession=session;}
+  if(!Yes(state,"widgetIdleClose")||!connected||!background||hasTimer||Yes(state,"videoWindow")||Yes(state,"ad")||Yes(state,"seeking")||
+     !state.ContainsKey("playing")||playing||(Yes(state,"buffering")&&!Yes(state,"stalled"))){
+   ResetIdle();return;
+  }
+  if(idleSince<0)idleSince=now;
+  if(now-idleSince<3600000)return;
+  if(warningSince<0)Warn(now);
+  if(ShowCountdown(now)<=0){
+   ResetIdle();
+   Run("widget_idle_close",new{session=session});
+  }
+ }
  void Cover(string url){
   if(url==art)return;art=url;
   var panel=Get<Border>("Cover");panel.Background=null;
@@ -84,6 +176,24 @@ class Widget {
    img.DownloadFailed+=(s,e)=>{if(art==url)panel.Background=null;};
    panel.Background=new ImageBrush(img){Stretch=Stretch.UniformToFill};
   }catch{}
+ }
+ void MediaTabs(D state){
+  var song=B("SongTab");var video=B("VideoTab");
+  bool valid=active&&!Yes(state,"ad")&&System.Text.RegularExpressions.Regex.IsMatch(trackId,@"\A[A-Za-z0-9_-]{11}\z");
+  bool window=Yes(state,"videoWindow"),isVideo=window||(Yes(state,"videoMode")&&Yes(state,"songAvailable"));
+  song.Tag=valid&&!isVideo?"active":null;
+  video.Tag=valid&&isVideo?"active":null;
+  song.IsEnabled=valid&&isVideo;
+  video.IsEnabled=valid&&!window&&Yes(state,"videoAvailable");
+  string unavailable=Yes(state,"ad")?"Available after the ad":"Play a song first";
+  song.ToolTip=!valid?unavailable:!isVideo?"Song · Audio playback":
+   Yes(state,"songAvailable")?"Song · Switch to audio and close the small screen":"Song · Hide the small screen";
+  video.ToolTip=!valid?unavailable:window?"Video · Small screen open":
+   video.IsEnabled?"Video · Watch in a small floating window":"No music video available for this song";
+ }
+ void SwitchMedia(bool video){
+  if(closed||busy||!B(video?"VideoTab":"SongTab").IsEnabled)return;
+  Run("widget_video_mode",new{mode=video?"video":"song",id=trackId});
  }
  void Display(D r){
   connected=Yes(r,"open")||r.ContainsKey("playing");active=Val(r,"title")!="";playing=Yes(r,"playing");background=Yes(r,"background");
@@ -98,6 +208,7 @@ class Widget {
   B("MiniPlay").Content=playing?"\uE769":"\uE768";
   B("MiniPlay").ToolTip=playing?"Pause":"Play";B("MiniPlay").IsEnabled=active;
   trackId=ad?"":Val(r,"id");
+  MediaTabs(r);
   canContinue=CanContinue(r)||Yes(r,"stalled");
   if(DateTime.UtcNow>=notice)ShowNote(Yes(r,"stalled")?"STALLED · SEE ⋯ FOR OPTIONS":Yes(r,"buffering")?"BUFFERING…":ad?"ADVERTISEMENT":playing?"NOW PLAYING":active?"PAUSED":"READY",0);
   Cover(Val(r,"art"));
@@ -120,47 +231,94 @@ class Widget {
   S("Seek").IsEnabled=active&&!ad&&d>1;
  }
  bool polling;
+ long lastSample;
+ async Task CancelSearch(){
+  // Startup can precede both the marker and the cancellable browser operation.
+  while(submittedSearch!=null){
+   try{
+    D result=await monitor.Call("widget_cancel_search");
+    if(Yes(result,"cancelled"))return;
+   }catch{ /* The current command can still finish normally. */ }
+   await Task.Delay(200);
+  }
+ }
+ void InterruptSearch(){
+  if(submittedSearch!=null&&cancelling==null)cancelling=CancelSearch();
+ }
+ async void FinishCommand(){
+  submittedSearch=null;
+  // A late cancellation must never reach the next request.
+  if(cancelling!=null){await cancelling;cancelling=null;}
+  lastCommand=clock.ElapsedMilliseconds;busy=false;
+  if(!closed&&nextSearch!=null){
+   var phrase=nextSearch;nextSearch=null;
+   Run("start_playback",new D{{"query",phrase}});
+  }
+ }
  async void Run(string action=null,object args=null){
   if(closed)return;
   if(action==null){
    if(busy||polling)return;
    int epoch=generation;polling=true;
    try{
-    D status=await monitor.Call("connection_status");
-    if(epoch==generation && Yes(status,"open"))status=await monitor.Call("get_playback_state");
-    if(!closed && epoch==generation)Display(status);
+    if(clock.ElapsedMilliseconds-lastCommand>=15000)commands.Close();
+    D status=await monitor.Call("get_playback_state");
+    if(!closed && epoch==generation){
+     long now=clock.ElapsedMilliseconds;
+     if(now-lastSample>30000)ResetIdle();
+     lastSample=now;
+     Display(status);
+     CheckIdle(status,now);
+    }
    }catch(Exception ex){
-    if(!closed&&epoch==generation&&DateTime.UtcNow>=notice)ShowNote(ex.Message,3);
+    if(!closed&&epoch==generation){
+     ResetIdle();
+     if(DateTime.UtcNow>=notice)ShowNote(ex.Message,3);
+    }
    }finally{polling=false;}
    return;
   }
   if(busy){
    if(action=="start_playback"){
     string phrase=Q.Text.Trim();
-    nextSearch=phrase==submittedSearch?null:phrase;
-    ShowNote(nextSearch==null?"FINDING YOUR SONG…":"NEXT SEARCH QUEUED",60);
+    if(phrase==submittedSearch&&nextSearch==null)return;
+    nextSearch=phrase;
+    InterruptSearch();
+    ShowNote("NEXT SEARCH QUEUED",60);
    }
    return;
   }
+  ResetIdle();
   busy=true;generation++;string submitted=action=="start_playback"?(string)((D)args)["query"]:null;
   submittedSearch=submitted;
   try{
    notice=DateTime.MinValue;
    if(action=="start_playback")ShowNote("FINDING YOUR SONG…",75);
+   if(action=="widget_video_mode"){
+    Get<StackPanel>("ModeTabs").IsEnabled=false;
+    ShowNote("SWITCHING PLAYBACK…",20);
+   }
    var r=await commands.Call(action,args);
+   if(closed||(submitted!=null||action=="widget_video_mode")&&nextSearch!=null)return;
+   if(action=="widget_video_mode"){
+    notice=DateTime.MinValue;
+    if(!r.ContainsKey("playing"))throw new Exception("Player unavailable. Try again.");
+   }
    if(action=="start_playback"){
     if(Q.Text.Trim()==submitted&&nextSearch==null)Q.Clear();
     notice=DateTime.MinValue;
    }
+   if(action=="widget_idle_close"&&Yes(r,"open"))return;
    if(r.ContainsKey("playing")||r.ContainsKey("open"))Display(r);
-  }catch(Exception ex){
-   if(!closed)ShowNote(ex.Message.Contains("launchPersistentContext")?"Close the sign-in window and retry":ex.Message,7);
-  }finally{
-   busy=false;submittedSearch=null;
-   if(nextSearch!=null){
-    var phrase=nextSearch;nextSearch=null;
-    if(action!="start_playback"||phrase!=submitted)Run("start_playback",new D{{"query",phrase}});
+   if(action=="close_player"||action=="widget_idle_close"){
+    commands.Close();QueueList.Items.Clear();PanelMessage("");
+    if(action=="widget_idle_close")ShowNote("Idle player closed · Search to play",6);
    }
+  }catch(Exception ex){
+   if(!closed&&nextSearch==null)ShowNote(ex.Message.Contains("launchPersistentContext")?"Close the sign-in window and retry":ex.Message,7);
+  }finally{
+   if(action=="widget_video_mode")Get<StackPanel>("ModeTabs").IsEnabled=true;
+   FinishCommand();
   }
  }
  void Search(){
@@ -192,7 +350,7 @@ class Widget {
    if(closed||nextSearch!=null)return;
    Process.Start(new ProcessStartInfo(url){UseShellExecute=true});
   }catch(Exception ex){ShowNote(ex.Message,6);}
-  finally{busy=false;if(nextSearch!=null){var phrase=nextSearch;nextSearch=null;Run("start_playback",new D{{"query",phrase}});}}
+  finally{FinishCommand();}
  }
  void Menu(string source){
   var menu=new ContextMenu();
@@ -213,13 +371,12 @@ class Widget {
    }
    if(connected)item("Stop and close player",()=>Run("close_player"));
    item("Minimize",()=>w.WindowState=WindowState.Minimized);
-   item("Exit widget",()=>w.Close());
+   item("Exit widget and stop music",()=>w.Close());
   }
   menu.PlacementTarget=B(source);menu.IsOpen=true;
  }
- void Pin(bool set){w.Topmost=set;B("Pin").Foreground=set?color("#FF8DA6"):Brushes.White;B("Pin").ToolTip=set?"Unpin":"Keep on top";}
  void Save(){
-  try{Directory.CreateDirectory(Path.GetDirectoryName(settings));File.WriteAllText(settings,json.Serialize(new{left=(int)w.Left,top=(int)w.Top,pin=w.Topmost}));}catch{}
+  try{Directory.CreateDirectory(Path.GetDirectoryName(settings));File.WriteAllText(settings,json.Serialize(new{left=(int)w.Left,top=(int)w.Top}));}catch{}
  }
  void Position(){
   var area=SystemParameters.WorkArea;w.Left=area.Right-w.Width-18;w.Top=area.Bottom-w.Height-18;
@@ -227,7 +384,6 @@ class Widget {
    var d=json.Deserialize<D>(File.ReadAllText(settings));
    w.Left=Math.Max(area.Left,Math.Min(area.Right-w.Width,Num(d,"left")));
    w.Top=Math.Max(area.Top,Math.Min(area.Bottom-w.Height,Num(d,"top")));
-   Pin(Yes(d,"pin"));
   }catch{}
  }
  void Slide(string n,Action<int> change){
@@ -336,8 +492,7 @@ class Widget {
    PanelMessage((account?"Not verified. Check the playlist before retrying. ":add||remove?"Check Up next before retrying. ":"")+ex.Message);
   }finally{
    Get<StackPanel>("QueuePanel").IsEnabled=Get<StackPanel>("PlaylistsPanel").IsEnabled=true;
-   busy=false;
-   if(nextSearch!=null){var phrase=nextSearch;nextSearch=null;Run("start_playback",new D{{"query",phrase}});}
+   FinishCommand();
   }
  }
  double fullWidth,fullHeight;
@@ -354,9 +509,46 @@ class Widget {
   w.Top=Math.Max(area.Top,Math.Min(bottom,area.Bottom)-w.Height);
   B(fold?"Restore":"Fold").Focus();
  }
+ void ActivateWidget(){
+  if(closed){reopen=true;return;}
+  w.WindowState=WindowState.Normal;w.Activate();
+ }
+ async void ExitWidget(){
+  closed=true;generation++;timer.Stop();ResetIdle();nextSearch=null;
+  w.IsEnabled=false;
+  ShowNote("CLOSING PLAYER…",180);
+  L("MiniTitle").Text="Closing player…";
+  InterruptSearch();
+  // Leave Closing before calling Close again, even when no helper is running.
+  await Task.Yield();
+  // Wait for startup and any queued cancellation before addressing the pipe.
+  while(busy)await Task.Delay(50);
+  string failure=null;
+  try{
+   var result=await monitor.Call("close_player");
+   if(!result.ContainsKey("open")||!(result["open"] is bool)||Yes(result,"open"))throw new Exception("Player shutdown was not confirmed.");
+  }catch(Exception ex){
+   failure=ex.Message;
+  }
+  commands.Close();monitor.Close();
+  if(failure!=null||reopen){
+   reopen=closed=false;w.IsEnabled=true;
+   if(failure!=null){
+    // Never discard the only player controls when shutdown was not confirmed.
+    // Re-enable the same window and permit the user to attempt closing again.
+    FoldPlayer(false);
+    ShowNote("Player shutdown unconfirmed - click X to retry",120);
+    L("Status").ToolTip="Could not confirm player shutdown: "+failure+" Click X to retry.";
+   }else notice=DateTime.MinValue;
+   ActivateWidget();Run();timer.Start();return;
+  }
+  allowClose=true;w.Close();
+ }
  public Widget(){
   using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Widget.xaml"))w=(Window)XamlReader.Load(stream);
   Position();Display(new D());
+  B("SongTab").Click+=(s,e)=>SwitchMedia(false);
+  B("VideoTab").Click+=(s,e)=>SwitchMedia(true);
   B("Fold").Click+=(s,e)=>FoldPlayer(true);
   B("Restore").Click+=(s,e)=>FoldPlayer(false);
   B("MiniPlay").Click+=(s,e)=>Run(playing?"pause_playback":"resume_playback");
@@ -379,7 +571,6 @@ class Widget {
   QueueList.SelectionChanged+=(s,e)=>Selection();Selection();
   PlaylistName.TextChanged+=(s,e)=>PlaylistName.FlowDirection=System.Text.RegularExpressions.Regex.IsMatch(PlaylistName.Text,@"^\s*[\u0600-\u06ff]")?FlowDirection.RightToLeft:FlowDirection.LeftToRight;
   Get<Grid>("Header").MouseLeftButtonDown+=(s,e)=>{if(e.ButtonState==MouseButtonState.Pressed){w.DragMove();Save();}};
-  B("Pin").Click+=(s,e)=>{Pin(!w.Topmost);Save();};
   B("Close").Click+=(s,e)=>w.Close();
   B("More").Click+=(s,e)=>Menu("More");B("Timer").Click+=(s,e)=>Menu("Timer");
   B("Prev").Click+=(s,e)=>Run("skip_to_previous");B("Next").Click+=(s,e)=>Run("skip_to_next");
@@ -390,8 +581,18 @@ class Widget {
   Q.TextChanged+=(s,e)=>{L("Hint").Visibility=Q.Text.Length==0?Visibility.Visible:Visibility.Collapsed;
    Q.FlowDirection=System.Text.RegularExpressions.Regex.IsMatch(Q.Text,@"^\s*[\u0600-\u06ff]")?FlowDirection.RightToLeft:FlowDirection.LeftToRight;};
   Q.KeyDown+=(s,e)=>{if(e.Key==Key.Enter)Search();else if(e.Key==Key.Escape)Q.Clear();};
+  countdown.Interval=TimeSpan.FromSeconds(1);
+  countdown.Tick+=(s,e)=>{if(warning!=null)ShowCountdown(clock.ElapsedMilliseconds);};
+  w.PreviewKeyDown+=(s,e)=>ResetIdle();
+  w.PreviewMouseDown+=(s,e)=>ResetIdle();
+  w.PreviewMouseWheel+=(s,e)=>ResetIdle();
   timer.Interval=TimeSpan.FromMilliseconds(1800);timer.Tick+=(s,e)=>Run();
-  w.Closed+=(s,e)=>{closed=true;timer.Stop();commands.Close();monitor.Close();};
+  w.Closing+=(s,e)=>{
+   if(allowClose)return;
+   e.Cancel=true;
+   if(!closed)ExitWidget();
+  };
+  w.Closed+=(s,e)=>{closed=true;timer.Stop();ResetIdle();commands.Close();monitor.Close();};
  }
  void Snapshot(string output){
   var frame=(FrameworkElement)w.Content;frame.Measure(new Size(w.Width,w.Height));frame.Arrange(new Rect(0,0,w.Width,w.Height));frame.UpdateLayout();
@@ -422,7 +623,7 @@ class Widget {
    if(!fresh){using(var show=EventWaitHandle.OpenExisting(@"Local\ShowLocalMusicWidgetV2"))show.Set();return;}
    using(var show=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\ShowLocalMusicWidgetV2")){
     var app=new Application();var mini=new Widget();
-    var wait=ThreadPool.RegisterWaitForSingleObject(show,(o,b)=>mini.w.Dispatcher.BeginInvoke((Action)delegate{mini.w.WindowState=WindowState.Normal;mini.w.Activate();}),null,-1,false);
+    var wait=ThreadPool.RegisterWaitForSingleObject(show,(o,b)=>mini.w.Dispatcher.BeginInvoke((Action)mini.ActivateWidget),null,-1,false);
     mini.w.Loaded+=(s,e)=>{mini.Run();mini.timer.Start();};app.Run(mini.w);wait.Unregister(null);
    }
   }
