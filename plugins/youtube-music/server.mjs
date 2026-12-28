@@ -15,7 +15,7 @@ const ui='ui://youtube-music/player.html'
 const card=readFileSync(join(root,'card.html'),'utf8')
 const send=(socket,obj)=>socket.end(JSON.stringify(obj)+'\n')
 const polls=new Set(['connection_status','get_playback_state','now_playing'])
-const playbackRevision=4
+const playbackRevision=7
 // Named-pipe listeners are exclusive on Windows. Each lock is scoped to the
 // dedicated data directory, and the OS releases it if its owning process exits.
 // No waiter may remove another process's lock; no stale disk lock is needed.
@@ -153,6 +153,8 @@ if(process.argv[2]==='--player'){
    checkIntent(ticket)
    let retired
    s=await connect()
+   if(outdated(s)&&(name==='create_playlist'||name==='add_playlist_item'))
+    throw Error('The player needs an update. Start a new song from the widget first.')
    if(!s&&name==='close_player')return {open:false}
    mkdirSync(dir,{recursive:true})
    if(outdated(s)&&ticket){
@@ -191,7 +193,7 @@ if(process.argv[2]==='--player'){
  async function rpc(m){
   const p=m.params||{}
   switch(m.method){
-   case 'initialize':return {protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(p.protocolVersion)?p.protocolVersion:'2025-06-18',capabilities:{tools:{},resources:{}},serverInfo:{name:'youtube-music',version:'2.2.2'}}
+   case 'initialize':return {protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(p.protocolVersion)?p.protocolVersion:'2025-06-18',capabilities:{tools:{},resources:{}},serverInfo:{name:'youtube-music',version:'2.2.5'}}
    case 'ping':return {}
    case 'tools/list':return {tools}
    case 'resources/list':return {resources:[{uri:ui,name:'Music player',mimeType:'text/html;profile=mcp-app'}]}

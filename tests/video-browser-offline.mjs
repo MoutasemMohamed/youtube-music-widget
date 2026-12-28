@@ -3,7 +3,7 @@ import {mkdtempSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {launch,origin} from '../plugins/youtube-music/catalog.mjs'
-import {videoControls} from '../plugins/youtube-music/video.mjs'
+import {videoControls,switchVideoMode} from '../plugins/youtube-music/video.mjs'
 const executable=process.argv[2]
 assert(executable,'Supply an installed browser executable.')
 const profile=mkdtempSync(join(tmpdir(),'music-video-test-'))
@@ -34,7 +34,7 @@ try{
  const before=ctx.pages().length
  // A rectangular, actively decoded video element can still be an Art Track.
  assert.equal((await page.evaluate(videoControls)).videoAvailable,false)
- await assert.rejects(page.evaluate(videoControls,{action:'video',id}),/unavailable/)
+ assert.equal((await page.evaluate(videoControls,{action:'video',id})).unavailable,true)
  await page.evaluate(()=>document.querySelector('#movie_player').dataset.kind='MUSIC_VIDEO_TYPE_OMV')
  assert((await page.evaluate(videoControls)).videoAvailable)
  assert((await page.evaluate(videoControls,{action:'video',id})).videoWindow)
@@ -49,15 +49,27 @@ try{
   const [song,video]=toggle.querySelectorAll('button')
   for(const b of [song,video])b.onclick=()=>{
    song.setAttribute('aria-pressed',String(b===song));video.setAttribute('aria-pressed',String(b===video))
-   movie.dataset.kind=b===song?'MUSIC_VIDEO_TYPE_ATV':'MUSIC_VIDEO_TYPE_OMV'
+   if(b===song)movie.dataset.kind='MUSIC_VIDEO_TYPE_ATV'
+   else{
+    movie.dataset.clicks=String(Number(movie.dataset.clicks||0)+1)
+    setTimeout(()=>movie.dataset.kind='MUSIC_VIDEO_TYPE_OMV',350)
+   }
   }
  })
  assert.equal((await page.evaluate(videoControls)).videoAvailable,false)
- await page.evaluate(()=>document.querySelector('ytmusic-av-toggle button:last-child').disabled=false)
+ await page.evaluate(()=>{
+  const toggle=document.querySelector('ytmusic-av-toggle')
+  toggle.querySelector('button:last-child').disabled=false
+  toggle.selectedItemHasVideo=false
+ })
+ assert.equal((await page.evaluate(videoControls)).videoAvailable,false)
+ assert.equal((await switchVideoMode(page,{action:'video',id})).unavailable,true)
+ await page.evaluate(()=>document.querySelector('ytmusic-av-toggle').selectedItemHasVideo=true)
  const initial=await page.evaluate(videoControls)
  assert(initial.videoAvailable);assert.equal(initial.videoMode,false)
- const switched=await page.evaluate(videoControls,{action:'video',id})
+ const switched=await switchVideoMode(page,{action:'video',id})
  assert(switched.videoWindow&&switched.videoMode)
+ assert.equal(await page.evaluate(()=>document.querySelector('#movie_player').dataset.clicks),'1')
  const audio=await page.evaluate(videoControls,{action:'song',id})
  assert.equal(audio.videoMode,false);assert.equal(audio.videoWindow,false)
  assert.equal(ctx.pages().length,before)

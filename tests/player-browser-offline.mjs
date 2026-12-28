@@ -32,10 +32,56 @@ for(const executable of process.argv.slice(2)){
   assert.equal(state.title,'Synthetic test track')
   assert.equal(state.playing,true)
   assert.equal(state.background,true)
+  await player.page.evaluate(()=>{
+   const main=document.querySelector('video')
+   const movie=document.createElement('div')
+   movie.id='movie_player'
+   main.className='html5-main-video'
+   movie.append(main)
+   document.body.append(movie)
+   document.body.prepend(document.createElement('video'))
+   movie.getVideoData=()=>({video_id:'abcdefghijk'})
+  })
+  assert.equal((await player.state()).duration,120,'ignore inactive preview')
   assert.equal((await player.run('pause_playback')).playing,false)
   assert.equal((await player.run('resume_playback')).playing,true)
   assert.equal((await player.run('set_volume',{percent:45})).volume,45)
   assert.equal((await player.run('seek_to_position',{seconds:30})).seconds,30)
+  await player.page.evaluate(()=>{
+   history.replaceState(null,'','/watch?v=12345678901')
+   document.querySelector('.title').textContent='Next fixture'
+  })
+  const changing=await player.state()
+  assert.equal(changing.transitioning,true)
+  assert.equal(changing.seconds,0)
+  assert.equal(changing.duration,0)
+  assert.equal(changing.volume,null)
+  assert(!changing.videoAvailable)
+  await player.page.evaluate(()=>{
+   const movie=document.querySelector('#movie_player')
+   movie.getVideoData=()=>({video_id:'12345678901'})
+   const next=document.createElement('video')
+   next.className='html5-main-video'
+   Object.defineProperties(next,{duration:{value:80},readyState:{value:4}})
+   movie.replaceChildren(next)
+   next.dispatchEvent(new Event('loadedmetadata'))
+  })
+  const fresh=await player.state()
+  assert.equal(fresh.duration,80)
+  assert.equal(fresh.seconds,0)
+  assert.equal(fresh.volume,45)
+  await player.page.evaluate(()=>{
+   const movie=document.querySelector('#movie_player')
+   movie.setVolume=n=>{movie.lastVolume=n}
+   movie.mute=()=>{movie.silent=true}
+   movie.unMute=()=>{movie.silent=false}
+  })
+  assert.equal((await player.run('set_volume',{percent:0})).muted,true)
+  assert.equal((await player.run('set_volume',{percent:34})).muted,false)
+  assert.deepEqual(await player.page.evaluate(()=>{
+   const m=document.querySelector('#movie_player')
+   return [m.lastVolume,m.silent,document.querySelector('video').volume]
+  }),[34,false,1])
   assert.equal((await player.run('open_player')).background,false)
   assert.equal((await player.run('hide_player')).background,true)
   assert.equal((await player.run('close_player')).open,false)

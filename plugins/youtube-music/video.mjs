@@ -1,6 +1,6 @@
 // Executed in the existing YouTube Music document. Use only site-provided
 // format controls and the browser's native picture-in-picture window.
-export async function videoControls({action='inspect',id}={}){
+export async function videoControls({action='inspect',id,prepare=false,resume}={}){
  const allowed=location.origin==='https://music.youtube.com'
  const empty={videoAvailable:false,videoMode:false,videoWindow:false,songAvailable:false}
  if(!allowed){
@@ -27,16 +27,20 @@ export async function videoControls({action='inspect',id}={}){
  // is not proof of a music video: YouTube renders Art Tracks that way too.
  function mediaType(current){
   const movie=document.querySelector('#movie_player'),player=document.querySelector('ytmusic-player')
+  let stale=false,matched=false
   for(const source of [movie,player,player?.playerApi,player?.playerApi_]){
-   try{
-    const resp=source?.getPlayerResponse?.()||source?.playerResponse
+   if(!source)continue
+   for(const get of [()=>source.getPlayerResponse?.(),()=>source.playerResponse])try{
+    const resp=get()
     const details=resp?.videoDetails
-    if(!current||details?.videoId!==current)continue
+    if(!details?.videoId)continue
+    if(details.videoId!==current){stale=true;continue}
+    matched=true
     const kind=details.musicVideoType||resp?.microformat?.microformatDataRenderer?.musicVideoType
     if(typeof kind==='string'&&/^MUSIC_VIDEO_TYPE_[A-Z_]+$/.test(kind))return kind
    }catch{}
   }
-  return null
+  return stale&&!matched?'STALE_TRACK':null
  }
  function findAction(toggle,label){
   if(!toggle)return null
@@ -57,6 +61,17 @@ export async function videoControls({action='inspect',id}={}){
   }
   return null
  }
+ function pairedId(button){
+  const value=button?.getAttribute('data-video-id')
+  if(/^[\w-]{11}$/.test(value||''))return value
+  try{
+   const url=button?.href&&new URL(button.href,location.href)
+   const id=url?.origin===location.origin&&url.pathname==='/watch'&&url.searchParams.get('v')
+   return /^[\w-]{11}$/.test(id||'')?id:null
+  }catch{return null}
+ }
+ // Keep just one rejected offer in this document, never across sessions.
+ const rejected=Symbol.for('LocalMusic.rejectedVideoOffer')
  function read(){
   const v=document.querySelector('#movie_player video.html5-main-video')||document.querySelector('ytmusic-player video.html5-main-video')||document.querySelector('video')
   const bar=document.querySelector('ytmusic-player-bar,ytmusic-miniplayer')
@@ -72,41 +87,44 @@ export async function videoControls({action='inspect',id}={}){
   const ready=!!v&&v.readyState>=2&&v.videoWidth>0&&v.videoHeight>0
   const canPop=!!v&&!!document.pictureInPictureEnabled&&!v.disablePictureInPicture&&typeof v.requestPictureInPicture==='function'
   const videoDisabled=toggle?.videoDisabled===true||toggle?.videoAvailable===false||
+   toggle?.selectedItemHasVideo===false||toggle?.getAttribute?.('selected-item-has-video')==='false'||
+   toggle?.getAttribute?.('video-available')==='false'||
    toggle?.hasAttribute?.('video-disabled')&&toggle.getAttribute('video-disabled')!=='false'
-  const nativeChoice=!!toggle&&!!song&&!!video&&enabled(video)&&!videoDisabled&&
-   enabled(toggle)
+  // The site can render both buttons for an audio-only item. Require an
+  // affirmative availability signal specific to this item before clicking.
+  const paired=pairedId(video)
+  const previous=document[rejected]
+  if(previous&&!ad&&current&&(current!==previous.id||paired&&paired!==current&&paired!==previous.paired))
+   delete document[rejected]
+  const offered=toggle?.selectedItemHasVideo===true||toggle?.videoAvailable===true||
+   affirmative(toggle,'selected-item-has-video')||affirmative(toggle,'video-available')||
+   !!paired&&paired!==current
   // selectedItemHasVideo indicates availability, not the currently selected
   // format. Ignore it as a mode signal. Ambiguous selected flags fail closed.
   const songSelected=selected(song), videoSelected=selected(video)
-  const nativeVideoMode=!!toggle&&!!video&&!videoDisabled&&videoSelected&&!songSelected&&!audioArt&&enabled(toggle)
+  const nativeChoice=!!current&&!!song&&!!video&&enabled(video)&&!videoDisabled&&
+   offered&&!document[rejected]&&enabled(toggle)&&songSelected&&!videoSelected
+  const nativeVideoMode=!!toggle&&!!video&&!videoDisabled&&videoSelected&&!songSelected&&!audioArt&&
+   (offered||siteVideoOnly||!!paired&&paired===current)&&enabled(toggle)
   const verifiedVideoOnly=!toggle&&siteVideoOnly&&ready
-  const status={
+  const status=kind==='STALE_TRACK'?empty:{
    videoAvailable:!ad&&canPop&&(nativeChoice||(nativeVideoMode&&ready)||verifiedVideoOnly),
    songAvailable:!ad&&!!song&&!!video&&enabled(song)&&enabled(toggle),
    videoMode:!ad&&(nativeVideoMode||verifiedVideoOnly),
    videoWindow:pip
   }
   const title=normalized(bar?.querySelector('.title')?.textContent)
-  const artist=normalized(bar?.querySelector('.byline')?.textContent||bar?.querySelector('.byline a')?.textContent)
-  return {v,video,song,current,ad,status,ready,canPop,title,artist,nativeChoice}
+  const artist=normalized(bar?.querySelector('.byline a')?.textContent||bar?.querySelector('.byline')?.textContent)
+  return {v,video,song,current,ad,status,ready,canPop,title,artist,nativeChoice,audioArt,kind,paired}
  }
  const before=read()
- if(action==='inspect')return before.status
+ if(action==='inspect')return id&&id!==before.current?empty:before.status
  if(!id||id!==before.current)throw Error('Track changed. Try again.')
  if(before.ad)throw Error('Wait for the ad to finish.')
  if(!before.v)throw Error('No active player.')
- const paused=before.v.paused
+ const paused=resume?.paused??before.v.paused
  // A declared paired ID is authoritative. Otherwise require exact nonempty
  // song and artist metadata; a shared/partial title cannot establish identity.
- const pairedId=button=>{
-  const value=button?.getAttribute('data-video-id')
-  if(/^[\w-]{11}$/.test(value||''))return value
-  try{
-   const url=button?.href&&new URL(button.href,location.href)
-   const id=url?.origin===location.origin&&url.pathname==='/watch'&&url.searchParams.get('v')
-   return /^[\w-]{11}$/.test(id||'')?id:null
-  }catch{return null}
- }
  function matcher(from,button){
   const paired=pairedId(button)
   return live=>live.current===from.current||
@@ -147,20 +165,42 @@ export async function videoControls({action='inspect',id}={}){
   return selectSong(next)
  }
  if(action!=='video')throw Error('Invalid video mode.')
+ const unavailable=live=>({...live.status,videoAvailable:false,unavailable:true})
+ if(before.kind==='STALE_TRACK')throw Error('Track changed. Try again.')
  if(before.status.videoWindow)return before.status
- if(!before.status.videoAvailable)throw Error('Video unavailable for this track.')
- const changed=before.nativeChoice&&!before.status.videoMode
- const match=changed?matches:live=>live.current===id
- if(changed)before.video.click()
+ if(!resume&&!before.status.videoAvailable){
+  if(!before.canPop&&(before.nativeChoice||before.status.videoMode))
+   throw Error('Picture-in-picture is unavailable in this browser.')
+  if(!before.status.videoMode&&!document.pictureInPictureElement)return unavailable(before)
+  throw Error('Video not ready. Try again.')
+ }
+ const changed=resume?.changed??(before.nativeChoice&&!before.status.videoMode)
+ const match=changed&&!resume?matches:live=>live.current===id
+ let unchangedAudio=changed&&!resume&&before.audioArt,timedOut=false
+ if(changed&&!resume)before.video.click()
  try{
-  let live=checked(read(),match)
-  for(let n=0;n<60&&(!live.ready||!live.status.videoMode);n++){
-   pauseIfNeeded(live)
+  let live=read()
+  // Let the media and player bar settle together. During a native switch
+  // these can refresh separately, leaving a missing ID or a stale frame.
+  let previousReady=null
+  for(let n=0;;n++){
+   if(live.ad||live.current)checked(live,match)
+   unchangedAudio=unchangedAudio&&live.current===id&&live.kind===before.kind&&live.paired===before.paired
+   const ready=live.current&&live.ready&&live.status.videoMode&&live.canPop&&
+    (!(before.audioArt||resume?.requireKind)||live.kind)
+   if(ready&&(resume||!changed||previousReady?.current===live.current&&
+      previousReady.v===live.v&&previousReady.kind===live.kind))break
+   if(resume||n>=60){
+    timedOut=!resume
+    throw Error('Video not ready. Try again.')
+   }
+   previousReady=ready?live:null
+   if(live.current)pauseIfNeeded(live)
    await new Promise(resolve=>setTimeout(resolve,100))
-   live=checked(read(),match)
+   live=read()
   }
-  if(!live.ready||!live.status.videoMode||!live.canPop)throw Error('Video not ready. Try again.')
   pauseIfNeeded(live)
+  if(prepare&&changed)return {id:live.current,resume:{paused,changed,requireKind:before.audioArt}}
   await live.v.requestPictureInPicture()
   const after=checked(read(),match)
   pauseIfNeeded(after)
@@ -173,9 +213,31 @@ export async function videoControls({action='inspect',id}={}){
    ?'Picture-in-picture is unavailable in this browser.':error.message
   const latest=read()
   if(changed&&!latest.ad&&match(latest)){
-   try{await selectSong(latest)}
+   try{
+    await selectSong(latest)
+    if(timedOut){
+     const restored=read()
+     if(!restored.ad&&restored.current===id&&restored.kind!=='STALE_TRACK'&&restored.v&&
+        !document.pictureInPictureElement&&!restored.status.videoMode&&
+        selected(restored.song)&&!selected(restored.video)){
+      pauseIfNeeded(restored)
+      if(unchangedAudio&&restored.kind===before.kind&&restored.paired===before.paired)
+       document[rejected]={id,paired:before.paired}
+      return unavailable(restored)
+     }
+    }
+   }
    catch(rollback){message+=' Could not confirm return to Song: '+rollback.message}
   }
   throw Error(message)
  }
+}
+
+// The native switch can outlive the transient activation of a single
+// browser evaluation. Open PiP in a fresh evaluation of the same page,
+// rechecking the resolved track and format without a second toggle click.
+export async function switchVideoMode(page,{action,id}){
+ const result=await page.evaluate(videoControls,{action,id,prepare:true})
+ if(!result.resume)return result
+ return page.evaluate(videoControls,{action,...result})
 }

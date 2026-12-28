@@ -3,12 +3,54 @@ import {promisify} from 'node:util'
 import {fileURLToPath} from 'node:url'
 import {validate} from './tools.mjs'
 import {attachDiagnostics} from './diagnostics.mjs'
-import {videoControls} from './video.mjs'
+import {videoControls,switchVideoMode} from './video.mjs'
 import {origin,launch,search,tracks,delay,normalize,rank,clean} from './catalog.mjs'
 import {join} from 'node:path'
 import {detectBrowser} from './browser.mjs'
 import {readFileSync,writeFileSync,renameSync} from 'node:fs'
 const watch=id=>origin+'/watch?v='+id
+// Only the dedicated player page needs this fallback. Keep the setting in
+// this tab across searches, never in the profile or the system mixer.
+export function installVolumeFallback(){
+ if(window!==window.top||location.origin!=='https://music.youtube.com')return
+ const main=()=>document.querySelector('#movie_player video.html5-main-video')||
+  document.querySelector('ytmusic-player video.html5-main-video')||document.querySelector('video')
+ let inputUntil=0
+ const markInput=event=>{if(event.isTrusted)inputUntil=Date.now()+1500}
+ for(const name of ['pointerdown','pointerup','keydown','wheel'])document.addEventListener(name,markInput,true)
+ // Respect adjustments made in the dedicated browser. Ignore automatic
+ // changes during ads, element creation or normalization between songs.
+ document.addEventListener('volumechange',event=>{
+  const v=event.target
+  if(Date.now()>inputUntil||v!==main()||!v.readyState||document.querySelector('.ad-showing,.ad-interrupting'))return
+  try{sessionStorage.setItem('localMusic.volume',String(v.muted?0:Math.round(v.volume*100)))}catch{}
+ },true)
+ document.addEventListener('loadedmetadata',event=>{
+  const v=main()
+  if(!v||event.target!==v)return
+  let value
+  try{value=sessionStorage.getItem('localMusic.volume')}catch{return}
+  if(value===null||!/^([0-9]{1,2}|100)$/.test(value))return
+  v.volume=Number(value)/100
+  if(value==='0')v.muted=true
+ },true)
+}
+function setPlayerVolume(percent){
+ const movie=document.querySelector('#movie_player')
+ const v=document.querySelector('#movie_player video.html5-main-video')||
+  document.querySelector('ytmusic-player video.html5-main-video')||document.querySelector('video')
+ if(!v)throw Error('Wait for the track to load.')
+ try{
+  if(typeof movie?.setVolume==='function'){
+   movie.setVolume(percent)
+   if(percent===0)movie.mute?.()
+   else movie.unMute?.()
+  }
+ }catch{}
+ try{sessionStorage.setItem('localMusic.volume',String(percent))}catch{}
+ v.volume=percent/100
+ v.muted=percent===0
+}
 async function cancellable(signal,operation){
  if(!signal)return operation()
  signal.throwIfAborted()
@@ -118,6 +160,7 @@ export class Player{
   this.ctx=ctx;this.catalog=null;this.awaitingTrack=null
   this.page.on('close',()=>{if(this.ctx===ctx&&this.closingCtx!==ctx){this.cancelTimer();this.closeContext(ctx).catch(()=>{})}})
   attachDiagnostics(this.page,this.dir)
+  await this.page.addInitScript?.(installVolumeFallback)
   if(!visible)await this.windowMode('hide')
   await this.page.goto(origin,{waitUntil:'domcontentloaded',timeout:30000})
  }
@@ -125,10 +168,16 @@ export class Player{
  async state(){
   const s=await bounded(this.page.evaluate(()=>{
    if(location.origin!=='https://music.youtube.com')return {status:'Outside player. Finish sign-in in the dedicated browser.'}
-   const bar=document.querySelector('ytmusic-player-bar,ytmusic-miniplayer'),v=document.querySelector('video')
+   const bar=document.querySelector('ytmusic-player-bar,ytmusic-miniplayer')
+   const v=document.querySelector('#movie_player video.html5-main-video')||
+    document.querySelector('ytmusic-player video.html5-main-video')||document.querySelector('video')
    const el=q=>bar?.querySelector(q)
    const meta=navigator.mediaSession?.metadata;const text=q=>el(q)?.textContent.trim()||''
    const ad=!!document.querySelector('.ad-showing,.ad-interrupting')||bar?.innerText.includes('Sponsored')
+   const id=new URL(el('a[href*="/watch?v="]')?.href||location.href).searchParams.get('v')
+   let mediaId
+   try{mediaId=document.querySelector('#movie_player')?.getVideoData?.()?.video_id}catch{}
+   const transitioning=!ad&&(!v||v.readyState===0||!!(mediaId&&id&&mediaId!==id))
    const repeat=el('[title^="Repeat"],[aria-label^="Repeat"]')
    const shuffle=el('[title*="Shuffle"],[title*="shuffle"],[aria-label*="Shuffle"]')
    // An unloaded or changed navigation bar gives no account information.
@@ -146,12 +195,13 @@ export class Player{
     }
    }
    return {title:text('.title')||meta?.title||'',artist:text('.byline a')||text('.byline')||meta?.artist||'',art:meta?.artwork?.at(-1)?.src||el('img')?.src||'',
-    id:new URL(el('a[href*="/watch?v="]')?.href||location.href).searchParams.get('v'),ad:!!ad,
-    playing:!!v&&!v.paused&&!v.ended,seconds:Math.floor(v?.currentTime||0),
-    paused:v?.paused??null,seeking:v?.seeking??null,bufferEnd,
+    id,ad:!!ad,transitioning,
+    playing:!!v&&!v.paused&&!v.ended,seconds:transitioning?0:Math.floor(v?.currentTime||0),
+    paused:v?.paused??null,seeking:v?.seeking??null,bufferEnd:transitioning?null:bufferEnd,
     buffering:!!v&&!v.paused&&!v.ended&&!v.seeking&&v.readyState<3,
     ended:!!v?.ended,mediaError:v?.error?.code||null,
-    duration:Math.floor(v?.duration||0),volume:Math.round((v?.volume??1)*100),muted:!!v?.muted,
+    duration:transitioning?0:Math.floor(v?.duration||0),
+    volume:!transitioning&&Number.isFinite(v?.volume)?Math.round(v.volume*100):null,muted:!!v?.muted,
     repeat:repeat?.title||repeat?.getAttribute('aria-label'),shuffle:shuffle?.getAttribute('aria-pressed')??shuffle?.querySelector('[aria-pressed]')?.getAttribute('aria-pressed')??shuffle?.title,
     signedIn:avatar===prompt?null:avatar}
   }),3500,'Waiting for the music tab. Search is still available.')
@@ -162,15 +212,15 @@ export class Player{
   s.stalled=!!s.mediaError||!!(this.stuck&&Date.now()-this.stuck.since>6500)
   if(s.stalled)s.buffering=true
   if(s.id)s.url=watch(s.id)
-  if(s.id&&!s.ad){
+  if(s.id&&!s.ad&&!s.transitioning&&!s.ended){
    // A disappearing video element must not break normal playback polling.
-   const modes=await bounded(this.page.evaluate(videoControls),1000,'Video status unavailable').catch(()=>null)
+   const modes=await bounded(this.page.evaluate(videoControls,{id:s.id}),1000,'Video status unavailable').catch(()=>null)
    if(modes)Object.assign(s,modes)
   }
   if(this.awaitingTrack){
    s.requestedId=this.awaitingTrack
    s.pendingPlayback=true
-   if(!s.ad&&s.playing&&!s.buffering&&!s.stalled&&!s.seeking&&s.id&&s.title){
+   if(!s.ad&&!s.transitioning&&s.playing&&!s.buffering&&!s.stalled&&!s.seeking&&s.id&&s.title){
     s.pendingPlayback=false
     s.playbackConfirmed=s.id===this.awaitingTrack
     this.awaitingTrack=null
@@ -217,7 +267,7 @@ export class Player{
      this.awaitingTrack=id
      return {...s,pendingPlayback:true,playbackConfirmed:false}
     }
-    if(s?.playing&&!s.buffering&&!s.stalled&&!s.seeking&&s.id===id&&s.title)return {...s,playbackConfirmed:true}
+    if(s?.playing&&!s.transitioning&&!s.buffering&&!s.stalled&&!s.seeking&&s.id===id&&s.title)return {...s,playbackConfirmed:true}
     await delay(220)
    }while(Date.now()<end)
   }
@@ -282,7 +332,7 @@ export class Player{
  async searchInPlayer(q){
   const p=this.page
   const input=p.locator('ytmusic-search-box input').first()
-  if(!await input.isVisible())await p.getByRole('button',{name:'Initiate search'}).first().click()
+  if(!await input.isVisible())await p.getByRole('button',{name:/^(Initiate search|Search|بحث|بدء البحث)$/i}).first().click()
   await input.fill(q);await input.press('Enter')
   await p.waitForURL(u=>u.pathname==='/search'&&u.searchParams.get('q')===q)
   await delay(750)
@@ -293,49 +343,112 @@ export class Player{
   const found=await tracks(this.page,30,'ytmusic-search-page ytmusic-card-shelf-renderer,ytmusic-search-page ytmusic-responsive-list-item-renderer')
   return {query:q,results:rank(found,q).slice(0,n),url:this.page.url()}
  }
- async saveOrQueue(name,a){
+ async playlistAction(name,a){
+  let step='checking the player'
+  try{
+   return await this.saveSong(name,a,value=>{step=value})
+  }catch(error){
+   const message=String(error.message).split('\n')[0].replace(/^(?:page|jsHandle|locator)\.\w+: (?:Error: )?/i,'')
+   if(/timeout|timed out|execution context|strict mode violation|target page|^TypeError|^Cannot read|^waiting for/i.test(message))
+    throw Error('YouTube Music stopped responding while '+step+'. Check the playlist before retrying.')
+   throw Error(message)
+  }
+ }
+ async saveSong(name,a,stage){
+  const p=this.page
+  const {savePlaylist}=await import('./playlists.mjs')
+  const signedOut='Sign in to the dedicated YouTube Music player first. Use SignIn.ps1 when ready to stop playback.'
+  const verify=async()=>{
+   if(!p.url().startsWith(origin+'/'))throw Error(signedOut)
+   const s=await this.state()
+   if(s.signedIn===false)throw Error(signedOut)
+   if(a.id&&(s.id!==a.id||!s.title||s.ad||s.transitioning||s.pendingPlayback||s.ended||s.seeking))
+    throw Error('Current song changed or is still loading. Check the song and try again.')
+   return s
+  }
+  const before=await verify()
+  let hit,row
+  if(a.id){
+   // Use the actual player menu. Searching by title could save another version.
+   hit={id:a.id,title:before.title,artist:before.artist,url:watch(a.id)}
+   row=p.locator('ytmusic-player-bar:visible,ytmusic-miniplayer:visible').first()
+  }else{
+   stage('searching for the song')
+   hit=(await this.lookup(a.query,1)).results[0]
+   if(!hit)throw Error('No song found. Try another title or artist.')
+   const link=p.locator('a[href*="watch?v='+hit.id+'"]')
+   const rows=p.locator('ytmusic-search-page ytmusic-responsive-list-item-renderer:visible,ytmusic-search-page ytmusic-card-shelf-renderer:visible')
+   row=rows.filter({has:link}).first()
+  }
+  const checkRow=async()=>{
+   await verify()
+   if(!a.id){
+    const href=await row.locator('a[href*="watch?v="]').first().getAttribute('href',{timeout:2000})
+    if(!href||new URL(href,origin).searchParams.get('v')!==hit.id)
+     throw Error('The search results changed. Search for the song again.')
+   }
+  }
+  stage('opening the song menu')
+  const menu=row.locator('ytmusic-menu-renderer yt-icon-button#button,ytmusic-menu-renderer button[aria-haspopup],button[aria-label="Action menu"],button[aria-label="More actions"],button[aria-label="قائمة الإجراءات"],ytmusic-menu-renderer > #button').filter({visible:true})
+  let opened=false
+  try{
+   await row.waitFor({state:'visible',timeout:5500})
+   if(!a.id)await row.hover()
+   await checkRow()
+   if(await menu.count())await menu.first().click({timeout:3500})
+   else if(!a.id)await row.click({button:'right'})
+   else throw Error('Current song menu unavailable. Type a song in the search box instead.')
+   opened=true
+   stage('opening Save to playlist')
+   const popup=p.locator('ytmusic-menu-popup-renderer:visible,ytmusic-menu-service-item-renderer:visible,ytmusic-menu-navigation-item-renderer:visible,[role="menu"]:visible,tp-yt-paper-listbox:visible')
+   const save=popup.getByText(/^(?:(?:save|add) to (?:a )?playlist|(?:حفظ|إضافة|اضافة) (?:إلى|الى|في) قائمة (?:ال)?تشغيل)$/i).filter({visible:true}).first()
+   await save.waitFor({state:'visible',timeout:5000}).catch(()=>{throw Error('Save to playlist is unavailable. Check sign-in in the dedicated player.')})
+   await checkRow()
+   await save.click({timeout:3500})
+   stage(name==='create_playlist'?'creating the private playlist':'adding the song')
+   const result=await savePlaylist(p,{playlist:a.playlist.trim(),create:name==='create_playlist',verify})
+   return {track:hit,playlist:a.playlist.trim(),...result}
+  }finally{
+   // Close only menus opened by this command. Never repeat an account write.
+   if(opened&&p.url().startsWith(origin+'/')){
+    const modal=p.locator('ytmusic-menu-popup-renderer:visible,ytmusic-add-to-playlist-renderer:visible,ytmusic-playlist-form:visible,ytmusic-playlist-add-to-option-renderer:visible,ytmusic-add-to-playlist-dialog-renderer:visible')
+    for(let i=0;i<2&&await modal.count().catch(()=>0);i++){
+     await p.keyboard.press('Escape').catch(()=>{})
+     await delay(120)
+    }
+   }
+  }
+ }
+ async addToQueue(a){
   const p=this.page,hit=(await this.lookup(a.query,1)).results[0]
   if(!hit)throw Error('No song found')
   const before=await this.state()
-  if(name==='add_to_queue'&&!before.title)throw Error('Start a song first.')
+  if(!before.title)throw Error('Start a song first.')
   const count=async()=> (await this.queue()).filter(r=>normalize(r.title)===normalize(hit.title)).length
-  const old=name==='add_to_queue'?await count():0
-  if(name==='add_to_queue')await this.searchInPlayer(clean(a.query))
+  const old=await count()
+  await this.searchInPlayer(clean(a.query))
   let row=p.locator('ytmusic-search-page ytmusic-card-shelf-renderer,ytmusic-search-page ytmusic-responsive-list-item-renderer').filter({has:p.locator('a[href*="watch?v='+hit.id+'"]')}).first()
   if(!await row.count()){
    const candidates=p.locator('ytmusic-search-page ytmusic-card-shelf-renderer,ytmusic-search-page ytmusic-responsive-list-item-renderer').filter({has:p.getByText(hit.title,{exact:true})})
    const match=hit.artist?candidates.filter({has:p.getByText(hit.artist,{exact:true})}):candidates
    if(await match.count()===1)row=match
   }
-  if(name==='add_to_queue'){
-   await this.menu(row,a.next?/^Play next$/i:/^Add to queue$/i)
-   const confirmed=await wait(async()=>await count()>old)
-   if(!confirmed)throw Error('Queue change unconfirmed. Check Up next before retrying.')
-   return {added:hit}
-  }
-  await this.menu(row,/^Save to playlist$/i)
-  const dialog=p.locator('ytmusic-add-to-playlist-renderer:visible,ytmusic-playlist-add-to-option-renderer:visible, [role=dialog]:visible').first()
-  if(name==='create_playlist'){
-   await p.getByText(/^(New playlist|Create new playlist)$/i).filter({visible:true}).first().click()
-   const form=p.locator('ytmusic-playlist-form:visible,[role=dialog]:visible').last()
-   await form.locator('input:visible,textarea:visible').first().fill(a.playlist)
-   if(!await form.getByText(/^Private$/i).first().isVisible())throw Error('Privacy is not confirmed as Private. Finish in the dedicated browser.')
-   await form.getByText(/^Create$/).click()
-  }else{
-   const option=dialog.getByText(a.playlist,{exact:true})
-   if(await option.count()!==1)throw Error('No unique playlist match. Choose it in the player.')
-   await option.click()
-  }
-  await delay(700)
-  const notice=await p.locator('ytmusic-notification-action-renderer:visible,ytmusic-toast:visible,tp-yt-paper-toast:visible').first().innerText({timeout:1600}).catch(()=>'')
-  return {track:hit,playlist:a.playlist,notice,confirmation:notice||'Not verified. Check the playlist before retrying.'}
+  await this.menu(row,a.next?/^Play next$/i:/^Add to queue$/i)
+  const confirmed=await wait(async()=>await count()>old)
+  if(!confirmed)throw Error('Queue change unconfirmed. Check Up next before retrying.')
+  return {added:hit}
  }
  async act(name,a,signal){
   if(name==='connection_status')return {open:!!this.ctx&&!!this.page&&!this.page.isClosed(),background:!!this.ctx&&!this.visible,sleepUntil:this.until}
   if(name==='widget_video_mode'){
    if(!this.ctx||!this.page||this.page.isClosed())throw Error('Play a song first.')
-   await bounded(this.page.evaluate(videoControls,{action:a.mode,id:a.id}),11000,'Video switch timed out.')
-   return this.state()
+   const result=await bounded(switchVideoMode(this.page,{action:a.mode,id:a.id}),11000,'Video switch timed out.')
+   const current=await this.state()
+   // A failed offer is a normal Song result. Never overwrite a later
+   // track or a video window opened while the next snapshot was loading.
+   if(result.unavailable&&current.id===a.id&&!current.ad&&!current.videoWindow&&!current.videoMode)
+    current.videoAvailable=false
+   return current
   }
   if(name==='list_mixes')return {mixes:Object.entries(this.mixes).map(([name,v])=>({name,count:v.length}))}
   if(name==='get_mix'){if(!Object.hasOwn(this.mixes,a.name))throw Error('Unknown mix');return {tracks:this.mixes[a.name]}}
@@ -403,7 +516,8 @@ export class Player{
    this.timer=setTimeout(()=>{this.until=null;this.run('pause_playback').catch(()=>{})},a.minutes*60000)
    return {sleepUntil:this.until}
   }
-  if(['add_to_queue','create_playlist','add_playlist_item'].includes(name))return this.saveOrQueue(name,a)
+  if(name==='add_to_queue')return this.addToQueue(a)
+  if(name==='create_playlist'||name==='add_playlist_item')return this.playlistAction(name,a)
   if(name==='get_queue')return {queue:await this.queue()}
   if(name==='remove_from_queue'||name==='play_queue_item'){
    const before=await this.queue(),expected=before[a.index],row=await this.item(a,expected,name==='remove_from_queue')
@@ -429,25 +543,36 @@ export class Player{
   if(s.ad&&!['pause_playback','resume_playback','set_volume'].includes(name))throw Error('An ad is playing. Wait until the track begins.')
   if(name==='pause_playback'||name==='resume_playback'){
    const desired=name==='resume_playback'
-   if(s.playing!==desired)await bounded(p.evaluate(yes=>{const v=document.querySelector('video');if(yes)return v.play();v.pause()},desired),6000,'Still buffering. You can search for a different song.')
+   if(s.playing!==desired)await bounded(p.evaluate(yes=>{
+    const v=document.querySelector('#movie_player video.html5-main-video')||
+     document.querySelector('ytmusic-player video.html5-main-video')||document.querySelector('video')
+    if(yes)return v.play()
+    v.pause()
+   },desired),6000,'Still buffering. You can search for a different song.')
    const after=await wait(async()=>{const x=await this.state();return x.playing===desired&&x})
    if(!after)throw Error('Playback change not confirmed')
    return after
   }else if(name==='skip_to_next'||name==='skip_to_previous'){
    await this.bar(name==='skip_to_next'?'Next':'Previous');if(!await wait(async()=>{const now=await this.state();return now.title&&(now.title!==s.title||now.artist!==s.artist||now.seconds+1<s.seconds||now.ad)},8000))throw Error('Track change unconfirmed. Check now playing.')
-  }else if(name==='set_volume'||name==='seek_to_position'){
-   await p.evaluate(({name,a})=>{
-    const v=document.querySelector('video')
-    if(name==='set_volume'){v.volume=a.percent/100;v.muted=a.percent===0;if(v.vmVolume)v.removeEventListener('loadedmetadata',v.vmVolume);v.vmVolume=()=>{v.volume=a.percent/100;v.muted=a.percent===0};v.addEventListener('loadedmetadata',v.vmVolume)}
-    else{if(a.seconds>=v.duration)throw Error('Position outside track');v.currentTime=a.seconds}
-   },{name,a});await delay(350)
-   if(name==='set_volume'){
-    const result=await wait(async()=>{const s=await this.state();if(s.volume===a.percent)return s
-     await p.evaluate(n=>{const v=document.querySelector('video');v.volume=n/100;v.muted=n===0},a.percent)
-    },2500)
-    if(!result)throw Error('Volume not confirmed.')
-    return result
-   }
+  }else if(name==='set_volume'){
+   await p.evaluate(setPlayerVolume,a.percent)
+   await delay(350)
+   const result=await wait(async()=>{
+    const current=await this.state()
+    if(current.volume===a.percent&&current.muted===(a.percent===0))return current
+    if(!current.transitioning)await p.evaluate(setPlayerVolume,a.percent)
+   },2500)
+   if(!result)throw Error('Volume not confirmed.')
+   return result
+  }else if(name==='seek_to_position'){
+   if(s.transitioning)throw Error('Wait for the track to load.')
+   await p.evaluate(seconds=>{
+    const v=document.querySelector('#movie_player video.html5-main-video')||
+     document.querySelector('ytmusic-player video.html5-main-video')||document.querySelector('video')
+    if(seconds>=v.duration)throw Error('Position outside track')
+    v.currentTime=seconds
+   },a.seconds)
+   await delay(350)
   }else if(name==='toggle_shuffle'){await this.bar('Shuffle')}
   else if(name==='set_repeat'){
    for(let i=0;i<3;i++){

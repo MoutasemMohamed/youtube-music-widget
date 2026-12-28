@@ -9,21 +9,23 @@ $code=Get-Content (Join-Path $src 'Widget.cs') -Raw -Encoding UTF8
 $mock=@"
  sealed class Bridge {
   public bool changed,removed,fail;
+  public string failure="Offline error";
   public string last;
   public D args;
-  public int removes,searches;
+  public int removes,searches,saves;
   public void Close(){}
   static D Pack(object obj){return json.Deserialize<D>(json.Serialize(obj));}
   public async Task<D> Call(string tool,object input=null){
    D a=Pack(input??new object());
    if(tool!="get_queue"){last=tool;args=a;}
    if(tool=="start_playback")searches++;
+   if(tool=="create_playlist"||tool=="add_playlist_item")saves++;
    if(tool=="remove_from_queue")removes++;
    await Task.Delay(tool=="start_playback"?100:10);
-   if(fail)throw new Exception("Offline error");
+   if(fail)throw new Exception(failure);
    if(tool=="close_player")return Pack(new{open=false});
    if(tool=="pause_playback"||tool=="resume_playback")return Pack(new{playing=tool=="resume_playback",title="أغنية جديدة",duration=200});
-   if(tool=="get_playback_state")return Pack(new{playing=true,title="Current",duration=200,id="abcdefghijk"});
+   if(tool=="get_playback_state")return Pack(new{playing=true,title="Current",duration=200,id=changed?"abcdefghijl":"abcdefghijk"});
    if(tool=="get_queue"||tool=="remove_from_queue"){
     if(tool=="remove_from_queue")removed=true;
     var rows=new System.Collections.Generic.List<object>();
@@ -121,14 +123,43 @@ $code=$code.Substring(0,$code.IndexOf(' [STAThread]static void Main'))+@"
   foreach(string control in new[]{"CreatePlaylist","AddSong"}){
    name.Text="قائمة";Q.Text="أغنية";
    await Press(control);
-   Check(commands.last==(control=="CreatePlaylist"?"create_playlist":"add_playlist_item") && Val(commands.args,"playlist")=="قائمة" && Val(commands.args,"query")=="أغنية",control);
+   Check(commands.last==(control=="CreatePlaylist"?"create_playlist":"add_playlist_item") && Val(commands.args,"playlist")=="قائمة" && Val(commands.args,"query")=="أغنية"&&!commands.args.ContainsKey("id")&&Q.Text=="أغنية"&&L("PlaylistTrack").Text.Contains("أغنية"),control);
   }
   Check(L("PanelNote").Text.Contains("Not verified"),"unverified playlist feedback");
   await Task.Delay(80);Snapshot(Path.Combine(root,"playlists.png"));
+  var song=new D{{"id","abcdefghijk"},{"title","Current"},{"duration",200},{"playing",false}};
+  Display(song);Q.Clear();
+  Check(L("PlaylistTrack").Text.Contains("Current song · Current"),"blank search previews current song");
+  foreach(string control in new[]{"CreatePlaylist","AddSong"}){
+   await Press(control);
+   Check(commands.last==(control=="CreatePlaylist"?"create_playlist":"add_playlist_item")&&Val(commands.args,"playlist")=="قائمة"&&
+    Val(commands.args,"id")=="abcdefghijk"&&!commands.args.ContainsKey("query")&&Q.Text=="",control+" exact current ID");
+  }
+  int saved=commands.saves;
+  name.Clear();await Press("CreatePlaylist");
+  Check(saved==commands.saves&&L("PanelNote").Text.Contains("playlist name"),"playlist name required");
+  name.Text="List";
+  foreach(var field in new[]{"ad","pendingPlayback","transitioning","ended","seeking"}){
+   song[field]=true;Display(song);await Press("AddSong");
+   Check(saved==commands.saves&&L("PanelNote").Text.Contains("Type a song"),field+" cannot save as current song");
+   song.Remove(field);
+  }
+  Display(song);monitor.changed=true;await Press("CreatePlaylist");
+  Check(saved==commands.saves&&L("PanelNote").Text.Contains("Song changed"),"rollover before save");
+  monitor.changed=false;busy=true;Click("AddSong");busy=false;
+  Check(saved==commands.saves&&L("PanelNote").Text.Contains("busy"),"busy feedback");
   commands.fail=true;
   name.Text="List";Q.Text="Song";
   await Press("AddSong");
-  Check(L("PanelNote").Text.Contains("Offline error"),"error surfaced");
+  Check(L("PanelNote").Text=="Offline error","error surfaced without obscuring prefix");
+  commands.failure="Save to playlist is unavailable. Check sign-in in the dedicated player.";
+  await Press("AddSong");Run();await Task.Delay(60);
+  Check(L("PanelNote").Text==commands.failure,"actionable message survives polling");
+  foreach(string failure in new[]{"Player timed out.","Player connection closed."}){
+   commands.failure=failure;
+   await Press("CreatePlaylist");
+   Check(L("PanelNote").Text==failure+" Not verified. Check the playlist before retrying.","uncertain result "+failure);
+  }
   commands.fail=false;
   await Press("PlaylistsTab");
   Check(!name.IsVisible,"collapse");

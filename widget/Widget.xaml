@@ -20,8 +20,12 @@
     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
    </Border>
    <ControlTemplate.Triggers>
-    <Trigger Property="IsEnabled" Value="False"><Setter TargetName="face" Property="Opacity" Value=".47"/></Trigger>
     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="face" Property="Background" Value="#614357"/></Trigger>
+    <Trigger Property="IsEnabled" Value="False">
+     <Setter TargetName="face" Property="Opacity" Value=".35"/>
+     <Setter TargetName="face" Property="Background" Value="Transparent"/>
+     <Setter Property="Cursor" Value="Arrow"/>
+    </Trigger>
     <Trigger Property="Tag" Value="active">
      <Setter TargetName="face" Property="Background" Value="#FF8DA6"/>
      <Setter TargetName="face" Property="Opacity" Value="1"/>
@@ -224,7 +228,8 @@
     <Border CornerRadius="10" Background="#27232E" BorderBrush="#554555" BorderThickness="1" Padding="10,7">
      <TextBox x:Name="PlaylistName" MaxLength="180" Background="Transparent" BorderThickness="0" Foreground="White" CaretBrush="White" FontSize="13" ToolTip="Name of a new or existing playlist"/>
     </Border>
-    <TextBlock Text="Type a song above. Both actions save the best match to your signed-in account." TextWrapping="Wrap" Foreground="#C9C0CB" Margin="2,10"/>
+    <TextBlock Text="Both actions save to your signed-in account. Leave search blank to save the current song." TextWrapping="Wrap" Foreground="#C9C0CB" Margin="2,8,2,4"/>
+    <TextBlock x:Name="PlaylistTrack" Foreground="#FFB5C4" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Margin="2,0,2,8"/>
     <Grid>
      <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
      <Button x:Name="CreatePlaylist" Tag="&#xE72E;" Content="Create private playlist" Style="{StaticResource PrimaryAction}"/>

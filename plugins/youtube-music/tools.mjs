@@ -28,8 +28,8 @@ tool('play_queue_item','Play a verified queue entry.',{index,title:str})
 tool('get_library','Read visible library songs only when requested.',{limit},[],true)
 tool('get_history','Read visible history only on explicit request.',{limit},[],true)
 tool('recommend','Find songs by artists in the visible library or supply a seed artist to avoid personal data.',{seed:str,limit},[],true)
-tool('create_playlist','Try creating a private account playlist with one initial song. Verify the result.',{playlist:str,query:str})
-tool('add_playlist_item','Try adding a song to an existing account playlist. Verify the result.',{playlist:str,query:str})
+tool('create_playlist','Create a private account playlist with a first song. Supply a query or the exact current track id. Verify the result.',{playlist:str,query:str,id},['playlist'])
+tool('add_playlist_item','Save a song to an existing account playlist. Supply a query or the exact current track id. Verify the result.',{playlist:str,query:str,id},['playlist'])
 tool('save_mix','Save an ordered list of track IDs locally. To reorder or remove, provide the complete revised list with replace true.',{name:str,ids:{type:'array',minItems:1,maxItems:200,items:id},replace:{type:'boolean'}},['name','ids'])
 tool('list_mixes','List saved local mixes.',{},[],true)
 tool('get_mix','Read a saved mix in order.',{name:str},['name'],true)
@@ -45,6 +45,6 @@ export function validate(name,args){
  const {properties,required}=t.inputSchema
  for(const k of required)if(!Object.hasOwn(args,k))throw Error('Missing '+k)
  for(const [k,v] of Object.entries(args))if(!Object.hasOwn(properties,k)||!check(v,properties[k]))throw Error('Invalid '+k)
- if(name==='start_playback'&&!!args.id===!!args.query)throw Error('Supply either query or id.')
+ if(['start_playback','create_playlist','add_playlist_item'].includes(name)&&!!args.id===!!args.query)throw Error('Supply either query or id.')
 }
 

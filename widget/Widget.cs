@@ -177,23 +177,82 @@ class Widget {
    panel.Background=new ImageBrush(img){Stretch=Stretch.UniformToFill};
   }catch{}
  }
+ int? nextVolume,volumeCandidate;
+ bool haveVolume;
+ string timelineKey="";
+ bool changingTrack;
+ int oldDuration;
+ static bool Changing(D state){
+  return Yes(state,"transitioning")||Yes(state,"pendingPlayback");
+ }
  void MediaTabs(D state){
   var song=B("SongTab");var video=B("VideoTab");
-  bool valid=active&&!Yes(state,"ad")&&System.Text.RegularExpressions.Regex.IsMatch(trackId,@"\A[A-Za-z0-9_-]{11}\z");
-  bool window=Yes(state,"videoWindow"),isVideo=window||(Yes(state,"videoMode")&&Yes(state,"songAvailable"));
+  bool valid=active&&!Yes(state,"ad")&&!Changing(state)&&!changingTrack&&
+   System.Text.RegularExpressions.Regex.IsMatch(trackId,@"\A[A-Za-z0-9_-]{11}\z");
+  bool window=Yes(state,"videoWindow"),available=Yes(state,"videoAvailable");
+  bool isVideo=window||(available&&Yes(state,"videoMode")&&Yes(state,"songAvailable"));
   song.Tag=valid&&!isVideo?"active":null;
   video.Tag=valid&&isVideo?"active":null;
   song.IsEnabled=valid&&isVideo;
-  video.IsEnabled=valid&&!window&&Yes(state,"videoAvailable");
-  string unavailable=Yes(state,"ad")?"Available after the ad":"Play a song first";
+  video.IsEnabled=valid&&!window&&available&&!Yes(state,"ended")&&!Yes(state,"seeking")&&
+   !Yes(state,"buffering")&&!Yes(state,"stalled")&&Num(state,"duration")>0;
+  string unavailable=Yes(state,"ad")?"Available after the ad":active?"Waiting for the current track":"Play a song first";
   song.ToolTip=!valid?unavailable:!isVideo?"Song · Audio playback":
    Yes(state,"songAvailable")?"Song · Switch to audio and close the small screen":"Song · Hide the small screen";
   video.ToolTip=!valid?unavailable:window?"Video · Small screen open":
-   video.IsEnabled?"Video · Watch in a small floating window":"No music video available for this song";
+   video.IsEnabled?"Video · Watch in a small floating window":available?"Waiting for playback":"No music video available for this song";
  }
  void SwitchMedia(bool video){
   if(closed||busy||!B(video?"VideoTab":"SongTab").IsEnabled)return;
   Run("widget_video_mode",new{mode=video?"video":"song",id=trackId});
+ }
+ void PaintVolume(int value){
+  if(value>0)previous=value;
+  haveVolume=true;volumeCandidate=null;
+  S("Volume").Value=value;
+  B("Sound").Content=value>0?"\uE767":"\uE74F";
+  B("Sound").ToolTip=value>0?"Mute music":"Unmute music";
+ }
+ void ChangeVolume(int value){
+  if(closed||!active)return;
+  PaintVolume(value);
+  if(busy){nextVolume=value;return;}
+  Run("set_volume",new{percent=value});
+ }
+ void ShowVolume(D state){
+  var slider=S("Volume");
+  int value;
+  if(!active||Changing(state)||changingTrack||Yes(state,"ad")||Yes(state,"buffering")||
+     nextVolume.HasValue||Editing(slider)||!int.TryParse(Val(state,"volume"),out value)||value<0||value>100){
+   volumeCandidate=null;return;
+  }
+  if(Yes(state,"muted"))value=0;
+  // Ignore one-off defaults from a replacement player. External controls still
+  // sync once a second consecutive sample confirms the change.
+  if(haveVolume&&slider.Value!=value&&volumeCandidate!=value){volumeCandidate=value;return;}
+  PaintVolume(value);
+ }
+ void ShowTimeline(D state){
+  var seek=S("Seek");
+  int pos=Math.Max(0,Num(state,"seconds")),duration=Math.Max(0,Num(state,"duration"));
+  string key=active&&!Yes(state,"ad")?(trackId!=""?trackId:Val(state,"title")):"";
+  bool changed=key!=timelineKey;
+  if(changed){
+   // Metadata can switch before the old media element has left its last frame.
+   changingTrack=key!=""&&timelineKey!=""&&seek.Value>=seek.Maximum-5&&seek.Maximum>5;
+   oldDuration=(int)seek.Maximum+1;
+   timelineKey=key;
+  }
+  // An ended frame can linger indefinitely while the provider loads the successor.
+  if(changingTrack&&duration>0&&!Changing(state)&&(duration!=oldDuration||pos<oldDuration-6))
+   changingTrack=false;
+  bool reset=!active||Changing(state)||changingTrack||duration==0;
+  if(reset){pos=0;duration=0;}
+  L("Elapsed").Text=Time(pos);L("Duration").Text=Time(duration);
+  if(changed||reset||!Editing(seek)){
+   seek.Maximum=Math.Max(1,duration-1);seek.Value=pos;
+  }
+  seek.IsEnabled=active&&!Yes(state,"ad")&&duration>1;
  }
  void Display(D r){
   connected=Yes(r,"open")||r.ContainsKey("playing");active=Val(r,"title")!="";playing=Yes(r,"playing");background=Yes(r,"background");
@@ -208,6 +267,9 @@ class Widget {
   B("MiniPlay").Content=playing?"\uE769":"\uE768";
   B("MiniPlay").ToolTip=playing?"Pause":"Play";B("MiniPlay").IsEnabled=active;
   trackId=ad?"":Val(r,"id");
+  ShowTimeline(r);
+  playlistTrack=changingTrack?"":PlaylistTrackId(r);
+  PlaylistPreview();
   MediaTabs(r);
   canContinue=CanContinue(r)||Yes(r,"stalled");
   if(DateTime.UtcNow>=notice)ShowNote(Yes(r,"stalled")?"STALLED · SEE ⋯ FOR OPTIONS":Yes(r,"buffering")?"BUFFERING…":ad?"ADVERTISEMENT":playing?"NOW PLAYING":active?"PAUSED":"READY",0);
@@ -215,20 +277,13 @@ class Widget {
   var icon=Get<System.Windows.Shapes.Path>("PlayIcon");
   icon.Data=Geometry.Parse(playing?"M0,0 H5 V17 H0Z M10,0 H15 V17 H10Z":"M0,0 L0,17 14,8.5Z");
   icon.Margin=new Thickness(playing?0:3,0,0,0);
-  int s=Num(r,"seconds"),d=Num(r,"duration"),v=Yes(r,"muted")?0:Num(r,"volume");
-  L("Elapsed").Text=Time(s);L("Duration").Text=Time(d);
-  if(!S("Seek").IsMouseCaptureWithin){S("Seek").Maximum=Math.Max(1,d-1);S("Seek").Value=s;}
-  if(!S("Volume").IsMouseCaptureWithin)S("Volume").Value=active?v:0;
-  if(v>0)previous=v;
-  B("Sound").Content=v>0?"\uE767":"\uE74F";
-  B("Sound").ToolTip=v>0?"Mute music":"Unmute music";
+  ShowVolume(r);
   B("Timer").Foreground=hasTimer?color("#FF8DA6"):Brushes.White;
   B("Timer").ToolTip=hasTimer?"Timer set · click to change":"Sleep timer";
   B("Shuffle").Foreground=Yes(r,"shuffle")?color("#FF8DA6"):Brushes.White;
   repeat=Val(r,"repeat");
   foreach(string n in new[]{"Prev","Next","Shuffle"})B(n).IsEnabled=active&&!ad;
   B("Timer").IsEnabled=B("Sound").IsEnabled=S("Volume").IsEnabled=active;
-  S("Seek").IsEnabled=active&&!ad&&d>1;
  }
  bool polling;
  long lastSample;
@@ -253,6 +308,9 @@ class Widget {
   if(!closed&&nextSearch!=null){
    var phrase=nextSearch;nextSearch=null;
    Run("start_playback",new D{{"query",phrase}});
+  }else if(nextVolume.HasValue){
+   int value=nextVolume.Value;nextVolume=null;
+   ChangeVolume(value);
   }
  }
  async void Run(string action=null,object args=null){
@@ -386,20 +444,66 @@ class Widget {
    w.Top=Math.Max(area.Top,Math.Min(area.Bottom-w.Height,Num(d,"top")));
   }catch{}
  }
+ static bool SliderKey(Key key){
+  return key==Key.Left||key==Key.Right||key==Key.Up||key==Key.Down||
+   key==Key.End||key==Key.Home||key==Key.PageUp||key==Key.PageDown;
+ }
+ Slider adjusting;
+ bool Editing(Slider slider){
+  return slider.IsMouseCaptureWithin||(slider.IsMouseOver&&Mouse.LeftButton==MouseButtonState.Pressed)||
+   adjusting==slider;
+ }
  void Slide(string n,Action<int> change){
   var slider=S(n);
-  slider.AddHandler(UIElement.PreviewMouseLeftButtonUpEvent,new MouseButtonEventHandler((s,e)=>change((int)Math.Round(slider.Value))),true);
-  slider.KeyUp+=(s,e)=>{if(e.Key==Key.Left||e.Key==Key.Right||e.Key==Key.End||e.Key==Key.Home)change((int)slider.Value);};
+  string started=null;
+  Action commit=()=>{
+   if(slider.IsEnabled&&started!=null&&(n!="Seek"||started==timelineKey))change((int)Math.Round(slider.Value));
+   started=null;
+  };
+  slider.AddHandler(UIElement.PreviewMouseLeftButtonDownEvent,new MouseButtonEventHandler((s,e)=>started=timelineKey),true);
+  slider.AddHandler(UIElement.PreviewMouseLeftButtonUpEvent,new MouseButtonEventHandler((s,e)=>commit()),true);
+  slider.PreviewKeyDown+=(s,e)=>{if(SliderKey(e.Key)&&!e.IsRepeat){started=timelineKey;adjusting=slider;}};
+  slider.KeyUp+=(s,e)=>{if(SliderKey(e.Key)){adjusting=null;commit();}};
+  slider.LostKeyboardFocus+=(s,e)=>{if(adjusting==slider){adjusting=null;started=null;}};
  }
  ListBox QueueList{get{return Get<ListBox>("QueueList");}}
  TextBox PlaylistName{get{return Get<TextBox>("PlaylistName");}}
+ string playlistTrack="";
+ static string PlaylistTrackId(D state){
+  string id=Val(state,"id");
+  return state.ContainsKey("playing")&&Val(state,"title").Trim()!=""&&Num(state,"duration")>0&&
+   !Changing(state)&&!Yes(state,"ad")&&!Yes(state,"ended")&&!Yes(state,"seeking")&&
+   System.Text.RegularExpressions.Regex.IsMatch(id,@"\A[A-Za-z0-9_-]{11}\z")?id:"";
+ }
+ void PlaylistPreview(){
+  string query=Q.Text.Trim();
+  string label=query!=""?"Best match for “"+query+"”":playlistTrack!=""?"Current song · "+L("Song").Text:
+   "Type a song above or wait for playback.";
+  var line=L("PlaylistTrack");
+  line.Text=label;line.ToolTip=label;
+ }
  D SelectedRow{get{var item=QueueList.SelectedItem as ListBoxItem;return item==null?null:item.Tag as D;}}
  void Selection(){
   var row=SelectedRow;
   B("PlaySelected").IsEnabled=B("RemoveSelected").IsEnabled=row!=null&&!Yes(row,"selected");
  }
  void PanelMessage(string message){
-  L("PanelNote").Text=message;L("PanelNote").ToolTip=message;
+  var note=L("PanelNote");
+  note.Text=message;note.ToolTip=message;
+  if(message!=""&&Get<StackPanel>("PlaylistsPanel").Visibility==Visibility.Visible){
+   // Wait for wrapping and layout before revealing a multi-line result.
+   note.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,(Action)(()=>{
+    if(!closed&&note.IsVisible&&note.Text==message)note.BringIntoView();
+   }));
+  }
+ }
+ static string PlaylistError(Exception ex,bool submitted){
+  string message=ex.Message.Trim();
+  bool interrupted=ex is IOException||ex is TimeoutException||ex is OperationCanceledException||
+   System.Text.RegularExpressions.Regex.IsMatch(message,@"(?i)timed out|timeout|disconnect|connection|interrupted|broken pipe|cancelled|canceled|unexpected end");
+  if(submitted&&interrupted&&message.IndexOf("before retrying",StringComparison.OrdinalIgnoreCase)<0)
+   return message+" Not verified. Check the playlist before retrying.";
+  return message;
  }
  static string MatchLabel(D result,string key){
   var hit=result.ContainsKey(key)?result[key] as D:null;
@@ -419,7 +523,7 @@ class Widget {
   B("QueueTab").Tag=up?"active":null;
   B("PlaylistsTab").Tag=lists?"active":null;
   var area=SystemParameters.WorkArea;
-  w.Height=Math.Min(area.Height,up?604:lists?571:334);
+  w.Height=Math.Min(area.Height,up?604:lists?610:334);
   w.Top=Math.Max(area.Top,Math.Min(w.Top,area.Bottom-w.Height));
   w.Left=Math.Max(area.Left,Math.Min(w.Left,area.Right-w.Width));
   if(!busy)PanelMessage("");
@@ -449,24 +553,42 @@ class Widget {
   Selection();
  }
  async void PanelAction(string tool,bool next=false){
-  if(closed||busy)return;
+  if(closed)return;
+  if(busy){PanelMessage("Player busy. Wait for the current action, then try again.");return;}
   string query=Q.Text.Trim(),name=PlaylistName.Text.Trim();
   bool account=tool=="create_playlist"||tool=="add_playlist_item";
+  bool submitted=false;
   bool add=tool=="add_to_queue",remove=tool=="remove_from_queue";
+  string current=playlistTrack;
   D row=SelectedRow;
-  if((account||add)&&query==""){PanelMessage("Type a song in the search box above.");Q.Focus();return;}
   if(account&&name==""){PanelMessage("Enter a playlist name.");PlaylistName.Focus();return;}
+  if(account&&query==""&&current==""){PanelMessage("Type a song above or wait for a current song.");Q.Focus();return;}
+  if(add&&query==""){PanelMessage("Type a song in the search box above.");Q.Focus();return;}
   if((remove||tool=="play_queue_item")&&(row==null||Yes(row,"selected"))){
    PanelMessage("Select a different song in Up next.");return;
   }
   busy=true;generation++;
   Get<StackPanel>("QueuePanel").IsEnabled=Get<StackPanel>("PlaylistsPanel").IsEnabled=false;
-  PanelMessage(tool=="get_queue"?"Loading Up next…":account||add?"Finding the best match…":"Checking the queue…");
+  PanelMessage(tool=="get_queue"?"Loading Up next…":account&&query==""?"Checking the current song…":
+   account||add?"Finding the best match…":"Checking the queue…");
   try{
    if(account){
-    D result=await commands.Call(tool,new{playlist=name,query=query});
+    var args=new D{{"playlist",name}};
+    if(query!="")args["query"]=query;
+    else{
+     D live=await monitor.Call("get_playback_state");
+     if(closed)return;
+     if(nextSearch!=null||Q.Text.Trim()!=""||PlaylistTrackId(live)!=current){
+      PanelMessage("Song changed. Check the selection and try again.");return;
+     }
+     args["id"]=current;
+     PanelMessage(tool=="create_playlist"?"Creating private playlist…":"Adding current song…");
+    }
+    submitted=true;
+    D result=await commands.Call(tool,args);
     string notice=Val(result,"notice");
-    PanelMessage(MatchLabel(result,"track")+(notice==""?"Not verified. Check the playlist before retrying.":"YouTube Music · "+notice));
+    PanelMessage((notice==""?"Not verified. Check the playlist before retrying.":"YouTube Music · "+notice)+
+     "\n"+MatchLabel(result,"track").TrimEnd());
     return;
    }
    if(remove||tool=="play_queue_item"){
@@ -489,7 +611,7 @@ class Widget {
    ShowQueue(await commands.Call("get_queue"));
    PanelMessage(matched+(QueueList.Items.Count==0?"No queue entries visible.":add?"Added to Up next.":"Select a song to play or remove it."));
   }catch(Exception ex){
-   PanelMessage((account?"Not verified. Check the playlist before retrying. ":add||remove?"Check Up next before retrying. ":"")+ex.Message);
+   PanelMessage(account?PlaylistError(ex,submitted):(add||remove?"Check Up next before retrying. ":"")+ex.Message);
   }finally{
    Get<StackPanel>("QueuePanel").IsEnabled=Get<StackPanel>("PlaylistsPanel").IsEnabled=true;
    FinishCommand();
@@ -514,7 +636,7 @@ class Widget {
   w.WindowState=WindowState.Normal;w.Activate();
  }
  async void ExitWidget(){
-  closed=true;generation++;timer.Stop();ResetIdle();nextSearch=null;
+  closed=true;generation++;timer.Stop();ResetIdle();nextSearch=null;nextVolume=null;
   w.IsEnabled=false;
   ShowNote("CLOSING PLAYER…",180);
   L("MiniTitle").Text="Closing player…";
@@ -575,10 +697,11 @@ class Widget {
   B("More").Click+=(s,e)=>Menu("More");B("Timer").Click+=(s,e)=>Menu("Timer");
   B("Prev").Click+=(s,e)=>Run("skip_to_previous");B("Next").Click+=(s,e)=>Run("skip_to_next");
   B("Play").Click+=(s,e)=>Toggle();B("Shuffle").Click+=(s,e)=>Run("toggle_shuffle");
-  B("Sound").Click+=(s,e)=>Run("set_volume",new{percent=S("Volume").Value>0?0:previous});
-  Slide("Seek",v=>Run("seek_to_position",new{seconds=v}));Slide("Volume",v=>Run("set_volume",new{percent=v}));
+  B("Sound").Click+=(s,e)=>ChangeVolume(S("Volume").Value>0?0:previous);
+  Slide("Seek",v=>Run("seek_to_position",new{seconds=v}));Slide("Volume",ChangeVolume);
   B("Go").Click+=(s,e)=>Search();
   Q.TextChanged+=(s,e)=>{L("Hint").Visibility=Q.Text.Length==0?Visibility.Visible:Visibility.Collapsed;
+   PlaylistPreview();
    Q.FlowDirection=System.Text.RegularExpressions.Regex.IsMatch(Q.Text,@"^\s*[\u0600-\u06ff]")?FlowDirection.RightToLeft:FlowDirection.LeftToRight;};
   Q.KeyDown+=(s,e)=>{if(e.Key==Key.Enter)Search();else if(e.Key==Key.Escape)Q.Clear();};
   countdown.Interval=TimeSpan.FromSeconds(1);

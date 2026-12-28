@@ -1,6 +1,8 @@
 # YouTube Music Widget for Windows
 
-**Release 2.0 (widget/backend version 2.2.2):** one-tab playback, improved Song/Video picture-in-picture eligibility, safer shutdown and revision-aware helper migration. Release 1.0 preserves the preceding public version.
+**Release 2.1 (widget/backend version 2.2.5)** adds a current-song option to both playlist buttons and waits for the playlist picker to load. It keeps the normal Song status when a video is unavailable or the player confirms a return to the same song. The volume slider ignores brief resets and keeps the latest adjustment. The timeline clears while the next track loads.
+
+**Release 2.0 (widget/backend version 2.2.2):** one-tab playback, improved Song/Video picture-in-picture eligibility, safer shutdown and revision-aware helper migration. [Release 1.0](https://github.com/MoutasemMohamed/youtube-music-widget/releases/tag/v1.0) and [Release 2.0](https://github.com/MoutasemMohamed/youtube-music-widget/releases/tag/v2.0) remain available.
 
 Control YouTube Music from a small desktop widget or from Codex. Search in Arabic or English, manage Up next, and set a sleep timer. Both interfaces share a dedicated browser player that runs in the background.
 
@@ -13,7 +15,7 @@ The screenshots below use synthetic widget test data, not a connected account.
 
 ### Standalone widget (no Codex or ChatGPT account required)
 
-You need 64-bit Windows, [Node.js 20 or newer](https://nodejs.org/) and one supported browser: Microsoft Edge, Google Chrome or Brave. Brave is not required. Download and extract the [portable ZIP from Release 2.0](https://github.com/MoutasemMohamed/youtube-music-widget/releases/tag/v2.0), or clone the repository with Git. Make sure Node is on PATH, then open PowerShell in the extracted project directory.
+You need 64-bit Windows, [Node.js 20 or newer](https://nodejs.org/) and one supported browser: Microsoft Edge, Google Chrome or Brave. Brave is not required. Download and extract the [portable ZIP from Release 2.1](https://github.com/MoutasemMohamed/youtube-music-widget/releases/tag/v2.1), or clone the repository with Git. Make sure Node is on PATH, then open PowerShell in the extracted project directory.
 
 ```powershell
 .\Install.ps1
@@ -57,7 +59,7 @@ For either panel, type the song and artist in the main search box **without pres
 
 **Up next** requires active playback. Choose **Play next** or **Add to queue**, or refresh and select a different track to play or remove. Only loaded rows are available. If the queue changes, refresh before trying again.
 
-**Playlists** changes the signed-in account. Enter a name and choose **Create private playlist** to start one with the song, or **Add song** for an existing playlist with a unique name. Check any unconfirmed result before retrying. The default browser may use a different account.
+**Playlists** uses the account signed in to the dedicated player. Leave the search box empty to save the current song, or type a song and artist without pressing Enter to use the best match. Check the selection displayed in Playlists. Enter a playlist name and choose **Create private playlist** to start one with that song, or **Add song** to save it to an existing playlist with a unique name. Creation stops if the player cannot confirm Private visibility. Check any unconfirmed result before retrying. The default browser may use a different account.
 
 ## Playback issues
 
@@ -77,6 +79,8 @@ node tests/single-tab.mjs
 node tests/session-upgrade.mjs
 node tests/startup-singleton.mjs
 node tests/video-mode.mjs
+node tests/media-transition.mjs
+node tests/playlist-dialog.mjs
 node tests/queue-guards.mjs
 node tests/logger-test.mjs
 .\tests\widget-offline.ps1

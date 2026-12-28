@@ -56,7 +56,7 @@ try{
  const loser=first.pid===a.pid?b:a,owner=first.pid===a.pid?a:b
  await eventually(()=>loser.exitCode===0)
  assert.equal(readFileSync(flag,'utf8').trim(),String(owner.pid))
- assert.equal(first.playbackRevision,4)
+ assert.equal(first.playbackRevision,7)
  // Real updated helper must reject a delayed request even after dispatch.
  const latest=randomUUID(),stale=randomUUID()
  writeFileSync(intent,latest)

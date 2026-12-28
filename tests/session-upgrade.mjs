@@ -26,7 +26,7 @@ function serve(id){
    if(id===old&&name==='close_player'){
     closing()
     await retirementPermit
-    writeFileSync(marker,JSON.stringify({id:fresh,singleTab:true,videoModes:true,playbackRevision:4}))
+    writeFileSync(marker,JSON.stringify({id:fresh,singleTab:true,videoModes:true,playbackRevision:7}))
    }
    if(id===fresh&&name==='start_playback')assert.equal(ticket,readFileSync(latest,'utf8'))
    socket.end(JSON.stringify({value:name==='close_player'?{open:false}:name==='connection_status'?{open:true}:{title:args.query}})+'\n')
@@ -34,7 +34,7 @@ function serve(id){
  }).listen('\\\\.\\pipe\\local-music-'+id)
 }
 const one=serve(old),two=serve(fresh)
-writeFileSync(marker,JSON.stringify({id:old,singleTab:true,videoModes:true,playbackRevision:3}))
+writeFileSync(marker,JSON.stringify({id:old,singleTab:true,videoModes:true,playbackRevision:6}))
 const client=()=>{
  const child=spawn(process.execPath,[join(scratch,'server.mjs')],{env:{...process.env,LOCALAPPDATA:scratch},windowsHide:true,stdio:['pipe','pipe','inherit']})
  const output=createInterface({input:child.stdout})[Symbol.asyncIterator]()
@@ -50,6 +50,11 @@ const gate='\\\\.\\pipe\\local-music-startup-'+createHash('sha256').update(resol
 try{
  // Compatible status must not trigger upgrading until explicit playback.
  assert.equal((await a.call('connection_status')).structuredContent.open,true)
+ for(const name of ['create_playlist','add_playlist_item']){
+  const refused=await a.call(name,{playlist:'Fixture',query:'Test'})
+  assert(refused.isError)
+  assert.match(refused.content[0].text,/player needs an update/)
+ }
  assert.deepEqual(packets,[[old,'connection_status']])
  await new Promise(resolve=>startup.listen(gate,resolve))
  const stale=a.call('start_playback',{query:'Night'})
